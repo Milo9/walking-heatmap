@@ -273,12 +273,42 @@
       if (Math.abs(delta) < 30 && (sameName || !eb.name || !ea.name && !eb.name)) continue;
       if (sameName && Math.abs(delta) < 60) continue;
       const side = delta > 0 ? "right" : "left";
-      const word = Math.abs(delta) > 150 ? "Turn back" : Math.abs(delta) >= 60 ? `Turn ${side}`
-        : Math.abs(delta) >= 30 ? `Bear ${side}` : "Continue";
+      const ad = Math.abs(delta);
+      const word = ad > 150 ? "Turn back" : ad >= 60 ? `Turn ${side}` : ad >= 30 ? `Bear ${side}` : "Continue";
+      const dir = ad > 150 ? "back" : ad >= 60 ? side : ad >= 30 ? `bear-${side}` : "straight";
       const onto = eb.name ? ` onto ${eb.name}` : eb.cls === "path" ? " onto the path" : "";
-      out.push({ n: out.length + 1, step: i, at: b[0], text: word + onto });
+      out.push({ n: out.length + 1, step: i, at: b[0], dir, text: word + onto });
     }
     return out;
+  }
+  const GLYPHS = { left: "↰", right: "↱", "bear-left": "↖", "bear-right": "↗", back: "↶", straight: "↑" };
+  function turnGlyph(dir) { return GLYPHS[dir] || "↑"; }
+
+  // Metres along the route from the walker's point `at` on step `progress` to the start of step `toStep`
+  // (where a turn is). null when the walker is off the route (at is null).
+  function routeMetresTo(g, steps, progress, at, toStep) {
+    if (!at || toStep <= progress) return at ? 0 : null;
+    const ahead = splitStep(g, steps[progress], at[0], at[1])[1];
+    let m = 0;
+    for (let i = 1; i < ahead.length; i++) m += Math.hypot(ahead[i][0] - ahead[i - 1][0], ahead[i][1] - ahead[i - 1][1]);
+    for (let i = progress + 1; i < toStep; i++) m += g.edges[steps[i].e].m;
+    return m;
+  }
+
+  // Compass heading in degrees clockwise from north, from a deviceorientation event and the screen's rotation;
+  // null when the event carries no absolute direction. iOS gives webkitCompassHeading; others an absolute alpha.
+  function compassHeading(ev, screenAngle = 0) {
+    let h = null;
+    if (typeof ev.webkitCompassHeading === "number" && ev.webkitCompassHeading >= 0) h = ev.webkitCompassHeading;
+    else if (ev.absolute && typeof ev.alpha === "number") h = 360 - ev.alpha;
+    return h === null ? null : (((h + screenAngle) % 360) + 360) % 360;
+  }
+
+  // Eases a heading towards a new reading the short way round (both in degrees, 0-360).
+  function easeHeading(prev, next, k = 0.35) {
+    if (prev === null || prev === undefined) return next;
+    const d = ((next - prev + 540) % 360) - 180;
+    return (((prev + k * d) % 360) + 360) % 360;
   }
 
   // Nearest point of an edge's polyline to (x, y): { d: distance, s: metres along the polyline from its first point }.
@@ -561,7 +591,7 @@
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { uturns, cutDeadLegs, buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, splitStep, scoreRoute,
+  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, splitStep, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;

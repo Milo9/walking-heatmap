@@ -46,6 +46,7 @@
       this.track = [];
       this.trailColour = "#4da3ff";
       this.pos = null;
+      this.heading = null;            // degrees clockwise from north the walker faces, or null
       this.highlight = new Set();
       this.pins = [];
       this.view = { cx: 0, cy: 0, scale: 0.3 };
@@ -184,6 +185,7 @@
         const [px, py] = this.toScreen(this.pos.x, this.pos.y);
         ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.arc(px, py, Math.max(10, this.pos.acc * this.view.scale), 0, 2 * Math.PI); ctx.stroke();
+        if (this.heading !== null) this._facing(px, py, this.heading);
         ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(px, py, 9, 0, 2 * Math.PI); ctx.fill();
         ctx.fillStyle = "#101318"; ctx.beginPath(); ctx.arc(px, py, 5, 0, 2 * Math.PI); ctx.fill();
       }
@@ -293,8 +295,18 @@
       if (this.track.length > 1) occ.line(scr(this.track.flat()), 3);
       for (const [x, y] of this.pins) occ.circle(...this.toScreen(x, y), 13);
       if (this.g) occ.circle(...this.toScreen(...this.g.nodes[this.g.home]), 12);
-      if (this.pos) occ.circle(...this.toScreen(this.pos.x, this.pos.y), 12);
+      if (this.pos) occ.circle(...this.toScreen(this.pos.x, this.pos.y), this.heading !== null ? 26 : 12);
       return occ;
+    }
+
+    // Which way the walker faces: a pointed arrowhead on the dot's rim (white with a dark edge; shape, not colour).
+    _facing(px, py, deg) {
+      const ctx = this.ctx;
+      ctx.save(); ctx.translate(px, py); ctx.rotate(deg * Math.PI / 180);   // map is north-up: 0° points up the screen
+      ctx.beginPath(); ctx.moveTo(0, -25); ctx.lineTo(9, -7); ctx.lineTo(0, -11); ctx.lineTo(-9, -7); ctx.closePath();
+      ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2; ctx.lineJoin = "round";
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
     }
 
     _star(cx, cy) {

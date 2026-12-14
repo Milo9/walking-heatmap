@@ -53,6 +53,9 @@ button.float { position: absolute; margin: 0; background: rgba(24, 28, 36, .82);
 .hist button { width: 100%; margin: 0 0 .3rem; display: flex; justify-content: space-between; gap: .5rem; text-align: left; font-size: .9rem; }
 .turns { max-height: 30vh; overflow: auto; margin: .4rem 0; padding-left: 1.6rem; }
 .next { font-size: 1.15rem; }
+.next .dir { font-size: 1.5rem; line-height: 1; vertical-align: -.12em; margin-right: .3rem; }
+.next .dist { font-weight: 800; margin-right: .25rem; }
+.next .then { font-size: .9rem; opacity: .8; white-space: nowrap; }
 .next b { display: inline-block; background: #fff; color: #111; border-radius: 50%; width: 1.6rem; height: 1.6rem; text-align: center; line-height: 1.6rem; margin-right: .3rem; }
 .nudge { font-size: .9rem; }
 button.wide { width: 100%; margin: .25rem 0; }

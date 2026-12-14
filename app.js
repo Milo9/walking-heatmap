@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
-const BUILD = 19;   // kept equal to version.json by ship
+const BUILD = 20;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -179,15 +179,17 @@ function render() {
         toast("★ Display pinned");
         map.pins = livePins().map(pinLocal); map.draw();
       };
-      $("recentre").onclick = () => { map.follow = true; centreOnMe(); };
+      $("recentre").onclick = () => { startCompass(); unlockAudio(); map.follow = true; centreOnMe(); };
       $("cancelWalk").onclick = () => { if (confirm("Stop without saving this walk?")) stopWalk(false); };
       sheet.dataset.mode = "walk";
     }
     const w = S.walk;
     const next = nextTurn();
     const mins = Math.floor(((w.sim ? w.sim.clock : Date.now()) - w.started) / 60000);
-    $("nextLine").innerHTML = next ? `<b>${next.n}</b> ${next.text}${next.dist != null ? ` · ${Math.round(next.dist / 10) * 10} m` : ""}`
+    $("nextLine").innerHTML = next ? `<b>${next.n}</b><span class="dir">${Planner.turnGlyph(next.dir)}</span>`
+      + `<span class="dist">${distWords(next)}</span> ${next.text}${next.then ? ` <span class="then">then ${Planner.turnGlyph(next.then.dir)}</span>` : ""}`
       : "Last stretch: head home";
+    turnCue(next);
     $("walkInfo").textContent = `${w.sim ? "Simulated · " : ""}${mins} min walking · GPS ${w.status}`;
   } else if (S.mode === "edit") {
     const e = S.edit;
@@ -309,6 +311,7 @@ async function keepAwake() {
   try { if ("wakeLock" in navigator) wake = await navigator.wakeLock.request("screen"); } catch { wake = null; }
 }
 function startWalk(resume, sim) {
+  if (!resume) { startCompass(); unlockAudio(); }   // from the Start tap; a resumed walk gets them from ◎ Centre
   const started = resume ? resume.started : Date.now(), track = resume ? resume.track || [] : [];
   S.walk = { started, track, status: "starting…", progress: 0, sim: sim ? newSim(started) : null };
   S.mode = "walk";
@@ -339,6 +342,8 @@ function addFix(p) {
   w.track.push([p.timestamp || Date.now(), p.coords.latitude, p.coords.longitude, Math.round(p.coords.accuracy)]);
   const [x, y] = toLocal(p.coords.latitude, p.coords.longitude);
   map.pos = { x, y, acc: p.coords.accuracy };
+  const { heading, speed } = p.coords;   // GPS course while moving, when the compass is off or quiet
+  if (heading != null && !isNaN(heading) && speed > 0.6 && !(S.compassAt > Date.now() - 3000)) setHeading(heading);
   w.status = `±${Math.round(p.coords.accuracy)} m`;
   if (!w.sim && w.track.length % 10 === 0) { S.meta.walk.track = w.track; saveMeta(); }
 }
@@ -362,9 +367,11 @@ function simTick() {
     sim.clock += 1000;
     if (!sim.paused && sim.idx < sim.pts.length - 1) sim.idx += 1;
     if (sim.lose > 0) { sim.lose -= 1; w.status = "lost (simulated)"; continue; }
-    const [x, y] = sim.pts[sim.idx];
+    const [x, y] = sim.pts[sim.idx], [px, py] = sim.pts[Math.max(0, sim.idx - 1)];
     const [lat, lon] = toLatLon(x + (sim.rand() - 0.5) * 8, y + (sim.rand() - 0.5) * 8);
-    addFix({ timestamp: sim.clock, coords: { latitude: lat, longitude: lon, accuracy: 5 } });
+    const moving = !sim.paused && (x !== px || y !== py);
+    addFix({ timestamp: sim.clock, coords: { latitude: lat, longitude: lon, accuracy: 5,
+      heading: moving ? (Math.atan2(x - px, y - py) * 180 / Math.PI + 360) % 360 : null, speed: moving ? 1.4 : 0 } });
     fixes++;
   }
   if (sim.idx >= sim.pts.length - 1) w.status = "home: tap Finish walk";
@@ -411,14 +418,90 @@ function trackProgress() {
   if (hit) { w.progress = hit.i; w.at = hit.at; } else w.at = null;
 }
 
-// The next numbered turn ahead of the walker, with straight-line distance.
+// The next numbered turn ahead of the walker. dist: metres along the route, or straight-line when off it (onRoute
+// false). then: the turn after it, when it comes within THEN_M.
+const CUE_M = 35, NOW_M = 15, THEN_M = 60;
 function nextTurn() {
-  const p = S.plan;
+  const p = S.plan, w = S.walk;
   if (!p || !p.turns.length) return null;
   if (!map.pos) return { ...p.turns[0], dist: null };
   trackProgress();
-  const t = p.turns.find((tt) => tt.step > S.walk.progress);
-  return t ? { ...t, dist: Math.hypot(t.at[0] - map.pos.x, t.at[1] - map.pos.y) } : null;
+  const i = p.turns.findIndex((tt) => tt.step > w.progress);
+  if (i < 0) return null;
+  const t = p.turns[i], along = Planner.routeMetresTo(S.g, p.steps, w.progress, w.at, t.step);
+  const after = p.turns[i + 1];
+  const gap = after ? Planner.routeMetresTo(S.g, p.steps, t.step, Planner.stepPoints(S.g, p.steps[t.step])[0], after.step) : Infinity;
+  return { ...t, onRoute: along !== null, dist: along !== null ? along : Math.hypot(t.at[0] - map.pos.x, t.at[1] - map.pos.y),
+    then: gap <= THEN_M ? after : null };
+}
+function distWords(next) {
+  if (next.dist == null) return "";
+  if (next.onRoute && next.dist <= NOW_M) return "now";
+  const m = next.dist < 200 ? Math.round(next.dist / 10) * 10 : Math.round(next.dist / 50) * 50;
+  return `${next.onRoute ? "" : "≈"}${m} m`;
+}
+
+// A short sound (and a buzz where the phone allows it) once per turn, CUE_M before it. Off-route: no cue.
+let audio = null;
+const turnSound = () => S.meta.turnSound !== false;
+function unlockAudio() {             // must run inside a tap: phones only start sound after a user gesture
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume();
+  } catch { audio = null; }
+}
+function chime() {
+  if (navigator.vibrate) navigator.vibrate(200);
+  if (!audio || !turnSound()) return;
+  const t0 = audio.currentTime;
+  [[880, 0], [1175, 0.16]].forEach(([f, dt]) => {
+    const o = audio.createOscillator(), v = audio.createGain();
+    o.frequency.value = f;
+    v.gain.setValueAtTime(0.0001, t0 + dt);
+    v.gain.exponentialRampToValueAtTime(0.25, t0 + dt + 0.02);
+    v.gain.exponentialRampToValueAtTime(0.0001, t0 + dt + 0.3);
+    o.connect(v).connect(audio.destination);
+    o.start(t0 + dt); o.stop(t0 + dt + 0.32);
+  });
+}
+function turnCue(next) {
+  const w = S.walk;
+  if (!w || !next || !next.onRoute || next.dist == null || next.dist > CUE_M || w.cued === next.n) return;
+  w.cued = next.n;
+  chime();
+}
+
+// Which way the phone faces, for the arrow on the walker's dot: the compass when allowed, else the GPS course.
+let compassOn = false;
+function onCompass(ev) {
+  const angle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  const h = Planner.compassHeading(ev, angle);
+  if (h === null) return;
+  S.compassAt = Date.now();
+  setHeading(h);
+}
+function setHeading(h) {
+  const prev = map.heading;
+  map.heading = Planner.easeHeading(prev, h);
+  if (prev === null || Math.abs(((map.heading - prev + 540) % 360) - 180) >= 2) map.requestDraw();
+}
+function startCompass() {            // call inside a tap: iPhones ask for permission once
+  if (compassOn) return;
+  const listen = () => {
+    compassOn = true;
+    window.addEventListener("deviceorientationabsolute", onCompass);
+    window.addEventListener("deviceorientation", onCompass);
+  };
+  const D = window.DeviceOrientationEvent;
+  if (D && typeof D.requestPermission === "function") {
+    D.requestPermission().then((r) => { if (r === "granted") listen(); }).catch(() => {});
+  } else if (D) listen();
+}
+function stopCompass() {
+  window.removeEventListener("deviceorientationabsolute", onCompass);
+  window.removeEventListener("deviceorientation", onCompass);
+  compassOn = false;
+  map.heading = null;
 }
 function stopWalk(keepTrack) {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
@@ -429,6 +512,7 @@ function stopWalk(keepTrack) {
   if (wake) wake.release().catch(() => {});
   wake = null;
   map.pos = null;
+  stopCompass();
   if (S.meta.walk) { delete S.meta.walk; saveMeta(); }
   if (!keepTrack) { S.walk = null; S.mode = "plan"; render(); }
 }
@@ -610,6 +694,7 @@ function openMenu() {
       ${S.g && !busy ? `<button id="mHistory" class="secondary">🗓 Past walks (${liveWalks().length})</button>` : ""}
       ${S.g && !busy ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
       ${S.g && !busy ? `<button id="mHome" class="secondary">⌂ Move home</button>` : ""}
+      <button id="mSound" class="secondary">${turnSound() ? "🔔 Sound before turns: on" : "🔕 Sound before turns: off"}</button>
       <button id="mUndo" class="secondary">↶ Undo the last saved walk</button>
       <a class="btn secondary" href="check.html">Device check</a>
     </div>`;
@@ -620,6 +705,12 @@ function openMenu() {
   $("mBackup").onclick = () => { $("menu").close(); backup(); };
   if ($("mHome")) $("mHome").onclick = () => { $("menu").close(); S.mode = "home"; render(); map.fitRadius(250, ...S.g.nodes[S.g.home]); };
   if ($("mPins")) $("mPins").onclick = () => { $("menu").close(); S.mode = "pins"; render(); };
+  $("mSound").onclick = async () => {
+    S.meta.turnSound = !turnSound();
+    await saveMeta();
+    if (turnSound()) { unlockAudio(); chime(); }   // a sample, so the volume can be checked
+    openMenu();
+  };
   $("mUndo").onclick = async () => {
     const last = [...S.walks].reverse().find((w) => w.source !== "seed" && !w.deleted);
     if (!last || !confirm(`Remove the walk saved ${new Date(last.date).toLocaleString()}?`)) return;
