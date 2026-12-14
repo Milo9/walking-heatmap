@@ -3,9 +3,9 @@
 
 const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
-  hist: { sel: null, limit: 40 } };
+  hist: { sel: null, limit: 40 }, heatRange: "90" };
 const DAY = 86400000;
-const BUILD = 11;   // kept equal to version.json by ship
+const BUILD = 12;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -50,9 +50,13 @@ function pinAt(x, y, radiusM) {
   return best;
 }
 
-function heatMap() {
+// Times each street was walked, counting walks since sinceMs (all by default).
+function heatMap(sinceMs = 0) {
   const h = new Map();
-  for (const w of Planner.walksToIds(S.g, liveWalks())) for (const id of w.edges) h.set(id, (h.get(id) || 0) + 1);
+  for (const w of Planner.walksToIds(S.g, liveWalks())) {
+    if (Date.parse(w.date) < sinceMs) continue;
+    for (const id of w.edges) h.set(id, (h.get(id) || 0) + 1);
+  }
   return h;
 }
 
@@ -97,7 +101,7 @@ function makeTour(longer) {
 // ---------- rendering ----------
 function render() {
   const sheet = $("sheet");
-  map.heat = heatMap();
+  map.heat = heatMap(S.mode === "heat" ? heatSince() : 0);
   map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
   if (S.mode === "pins" || S.mode === "home") map.plan = null;
   const picked = S.mode === "history" && S.hist.sel ? histRows().find((r) => r.w.id === S.hist.sel) : null;
@@ -107,7 +111,7 @@ function render() {
   map.pins = S.g ? livePins().map(pinLocal) : [];
   $("legend").hidden = !S.g;
   $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : "tonight";
-  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || (S.mode === "history" && !picked);
+  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "heat" || (S.mode === "history" && !picked);
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
   if (S.mode === "start") {
@@ -212,6 +216,19 @@ function render() {
       if ($("histMore")) $("histMore").onclick = () => { S.hist.limit += 40; render(); };
     }
     $("histDone").onclick = () => toPlan(false);
+  } else if (S.mode === "heat") {
+    const since = heatSince();
+    const walks = Planner.walksToIds(S.g, liveWalks());
+    const n = walks.filter((w) => Date.parse(w.date) >= since).length;
+    const c = Planner.coverage(S.g, walks, since);
+    const pick = (key, label) => `<button id="heat-${key}" class="${S.heatRange === key ? "" : "secondary"}">${S.heatRange === key ? "✔ " : ""}${label}</button>`;
+    sheet.innerHTML = `<h2>◐ Heatmap</h2>
+      <div class="row">${pick("7", "7 days")}${pick("90", "90 days")}${pick("all", "All")}</div>
+      <p>${n} walk${n === 1 ? "" : "s"}. Side streets walked: ${Math.round(c.share * 100)}% (${km(c.done)} of ${km(c.total)}).</p>
+      <p class="small">Brighter and thicker = walked more often.</p>
+      <div class="row"><button id="heatDone" class="secondary">✔ Done</button></div>`;
+    for (const key of ["7", "90", "all"]) $(`heat-${key}`).onclick = () => { S.heatRange = key; render(); };
+    $("heatDone").onclick = () => toPlan(false);
   } else if (S.mode === "saved") {
     sheet.innerHTML = `<h2>✔ Walk saved</h2>
       <p>This phone holds the only copy. Send a backup to yourself now?</p>
@@ -221,6 +238,10 @@ function render() {
   }
   map.draw();
   maybeShowUpdate();
+}
+
+function heatSince() {
+  return S.heatRange === "all" ? 0 : Date.now() - Number(S.heatRange) * DAY;
 }
 
 // Saved walks, newest first, each with its stats ({ w, st }); w.edges are this graph's edge ids.
@@ -234,11 +255,15 @@ function walkDate(w) {
   const day = d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
   return w.source === "seed" ? day : `${day}, ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 }
+function fitEdges(ids) {
+  if (!ids.length) return map.fitRadius(1400, ...S.g.nodes[S.g.home]);
+  map.fitPoints(ids.flatMap((e) => { const xy = S.g.edges[e].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
+}
 function showWalk(id) {
   S.hist.sel = id;
   render();
   const r = histRows().find((x) => x.w.id === id);
-  if (r) map.fitPoints(r.w.edges.flatMap((e) => { const xy = S.g.edges[e].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
+  if (r) fitEdges(r.w.edges);
 }
 
 function gpsNote(gps) {
@@ -474,6 +499,7 @@ function openMenu() {
     <div class="col">
       ${busy ? "" : `<button id="mImport">⇩ Import seed or backup file</button>`}
       <button id="mBackup" class="secondary">⇪ Share a backup</button>
+      ${S.g && !busy ? `<button id="mHeat" class="secondary">◐ Heatmap</button>` : ""}
       ${S.g && !busy ? `<button id="mHistory" class="secondary">🗓 Past walks (${liveWalks().length})</button>` : ""}
       ${S.g && !busy ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
       ${S.g && !busy ? `<button id="mHome" class="secondary">⌂ Move home</button>` : ""}
@@ -481,6 +507,7 @@ function openMenu() {
       <a class="btn secondary" href="check.html">Device check</a>
     </div>`;
   if ($("mImport")) $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
+  if ($("mHeat")) $("mHeat").onclick = () => { $("menu").close(); S.mode = "heat"; render(); fitEdges([...map.heat.keys()]); };
   if ($("mHistory")) $("mHistory").onclick = () => { $("menu").close(); S.hist = { sel: null, limit: 40 }; S.mode = "history"; render(); };
   $("mBackup").onclick = () => { $("menu").close(); backup(); };
   if ($("mHome")) $("mHome").onclick = () => { $("menu").close(); S.mode = "home"; render(); map.fitRadius(250, ...S.g.nodes[S.g.home]); };
