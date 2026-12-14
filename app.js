@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
   hist: { sel: null, limit: 40 }, heatRange: "90" };
 const DAY = 86400000;
-const BUILD = 13;   // kept equal to version.json by ship
+const BUILD = 14;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -103,6 +103,7 @@ function render() {
   const sheet = $("sheet");
   map.heat = heatMap(S.mode === "heat" ? heatSince() : 0);
   map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
+  map.done = S.mode === "walk" && S.walk ? { step: S.walk.progress, at: S.walk.at || null } : null;
   if (S.mode === "pins" || S.mode === "home") map.plan = null;
   const picked = S.mode === "history" && S.hist.sel ? histRows().find((r) => r.w.id === S.hist.sel) : null;
   map.highlight = S.mode === "edit" ? S.edit.edges : picked ? new Set(picked.w.edges) : new Set();
@@ -380,19 +381,28 @@ function centreOnMe() {
   map.view.scale = Math.max(map.view.scale, 0.6);
   map.draw();
 }
+// Where the walker is on the plan: S.walk.progress (step index) and S.walk.at (nearest point on that step, or null).
+// Looks a few steps ahead and takes the earliest close one, so an out-and-back stretch doesn't skip ahead; after a
+// detour, any later step within 25 m picks the route up again.
+function trackProgress() {
+  const p = S.plan, w = S.walk, { x, y } = map.pos;
+  const near = (i) => { const at = Planner.splitStep(S.g, p.steps[i], x, y)[1][0]; return { i, at, d: Math.hypot(at[0] - x, at[1] - y) }; };
+  let hit = null;
+  for (let i = w.progress; i < Math.min(p.steps.length, w.progress + 6); i++) {
+    const n = near(i);
+    if (n.d < 25) { hit = n; break; }
+    if (n.d < 40 && (!hit || n.d < hit.d)) hit = n;
+  }
+  for (let i = w.progress + 6; !hit && i < p.steps.length; i++) { const n = near(i); if (n.d < 25) hit = n; }
+  if (hit) { w.progress = hit.i; w.at = hit.at; } else w.at = null;
+}
+
 // The next numbered turn ahead of the walker, with straight-line distance.
 function nextTurn() {
   const p = S.plan;
   if (!p || !p.turns.length) return null;
   if (!map.pos) return { ...p.turns[0], dist: null };
-  let best = S.walk.progress, bd = Infinity;
-  for (let i = S.walk.progress; i < Math.min(p.steps.length, S.walk.progress + 6); i++) {
-    for (const [x, y] of Planner.stepPoints(S.g, p.steps[i])) {
-      const d = Math.hypot(x - map.pos.x, y - map.pos.y);
-      if (d < bd) { bd = d; best = i; }
-    }
-  }
-  if (bd < 40) S.walk.progress = best;
+  trackProgress();
   const t = p.turns.find((tt) => tt.step > S.walk.progress);
   return t ? { ...t, dist: Math.hypot(t.at[0] - map.pos.x, t.at[1] - map.pos.y) } : null;
 }

@@ -219,6 +219,19 @@
     return s.from === e.a ? pts : pts.reverse();
   }
 
+  // A step's polyline cut at the point nearest (x, y): [walked part, part still ahead], both oriented like the step.
+  function splitStep(g, s, x, y) {
+    const pts = stepPoints(g, s);
+    let best = Infinity, at = null, seg = 0;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [ax, ay] = pts[i], [bx, by] = pts[i + 1], dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+      const t = L ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L)) : 0;
+      const p = [ax + t * dx, ay + t * dy], d = Math.hypot(x - p[0], y - p[1]);
+      if (d < best) { best = d; at = p; seg = i; }
+    }
+    return [[...pts.slice(0, seg + 1), at], [at, ...pts.slice(seg + 1)]];
+  }
+
   function bearing(p, q) { return Math.atan2(q[0] - p[0], q[1] - p[1]) * 180 / Math.PI; }
 
   // Numbered turns where the street changes or the route bends sharply.
@@ -522,7 +535,7 @@
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
+  const api = { buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, splitStep, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;

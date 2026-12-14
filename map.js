@@ -1,6 +1,6 @@
 // Canvas map drawn from the street graph (no tiles, works offline). Pan with one finger, pinch to zoom.
 // Never colour alone: walked = brighter and thicker with use, tonight = white casing with dark dashes,
-// not walked = thin grey; paths are dashed thin lines.
+// not walked = thin grey; paths are dashed thin lines. Mid-walk, tonight's walked part is a thin faint line.
 (function (root) {
   "use strict";
 
@@ -12,6 +12,7 @@
       this.g = null;
       this.heat = new Map();
       this.plan = null;
+      this.done = null;               // while walking: { step, at } of the walker on the plan
       this.track = [];
       this.pos = null;
       this.highlight = new Set();
@@ -96,12 +97,24 @@
         this._path(g.edges[id].xy); ctx.stroke();
       }
       if (this.plan) {                     // tonight: white casing, dark dashes inside
+        // While walking, the part already walked dims to a thin faint line and passed turns go.
+        const k = this.done ? this.done.step : -1, behind = [], ahead = [];
+        this.plan.steps.forEach((s, i) => {
+          if (i < k) behind.push(this.g.edges[s.e].xy);
+          else if (i === k && this.done.at) {
+            const [b, a] = Planner.splitStep(g, s, ...this.done.at);
+            behind.push(b.flat()); ahead.push(a.flat());
+          } else ahead.push(g.edges[s.e].xy);
+        });
+        ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 2.5 * zoom;
+        for (const xy of behind) this._path(xy), ctx.stroke();
         for (const [style, width, dash] of [["#ffffff", 8, []], ["#101318", 3, [9, 7]]]) {
           ctx.strokeStyle = style; ctx.lineWidth = width * zoom; ctx.setLineDash(dash.map((d) => d * zoom));
-          for (const s of this.plan.steps) this._path(g.edges[s.e].xy), ctx.stroke();
+          for (const xy of ahead) this._path(xy), ctx.stroke();
         }
         ctx.setLineDash([]);
         for (const t of this.plan.turns) {
+          if (t.step <= k) continue;
           const [sx, sy] = this.toScreen(t.at[0], t.at[1]);
           ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2;
           ctx.beginPath(); ctx.arc(sx, sy, 11, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
