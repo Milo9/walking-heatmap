@@ -14,6 +14,7 @@
       this.plan = null;
       this.done = null;               // while walking: { step, at } of the walker on the plan
       this.track = [];
+      this.trailColour = "#4da3ff";
       this.pos = null;
       this.highlight = new Set();
       this.pins = [];
@@ -123,9 +124,9 @@
           ctx.fillText(String(t.n), sx, sy + 0.5);
         }
       }
-      if (this.track.length > 1) {         // GPS trail: thin white dots
-        ctx.strokeStyle = "rgba(255,255,255,0.85)"; ctx.lineWidth = 2; ctx.setLineDash([1, 5]);
-        this._path(this.track.flat()); ctx.stroke(); ctx.setLineDash([]);
+      if (this.track.length > 1) {         // GPS trail (footprints): thin dots in the chosen colour
+        ctx.globalAlpha = 0.9; ctx.strokeStyle = this.trailColour; ctx.lineWidth = 2.2; ctx.setLineDash([1, 5]);
+        this._path(this.track.flat()); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
       }
       for (const [x, y] of this.pins) this._star(...this.toScreen(x, y));   // pinned displays: white stars
       const [hx, hy] = this.toScreen(...g.nodes[g.home]);   // home: hollow ring

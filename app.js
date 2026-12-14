@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
   hist: { sel: null, limit: 40 }, heatRange: "90" };
 const DAY = 86400000;
-const BUILD = 14;   // kept equal to version.json by ship
+const BUILD = 15;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -109,6 +109,7 @@ function render() {
   map.highlight = S.mode === "edit" ? S.edit.edges : picked ? new Set(picked.w.edges) : new Set();
   const track = S.walk ? S.walk.track : picked && picked.w.track ? picked.w.track : [];
   map.track = track.map((p) => toLocal(p[1], p[2]));
+  map.trailColour = trailColour();
   map.pins = S.g ? livePins().map(pinLocal) : [];
   $("legend").hidden = !S.g;
   $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : "tonight";
@@ -558,6 +559,15 @@ function maybeShowUpdate() {
 }
 
 // ---------- menu ----------
+const TRAIL_COLOURS = [["Blue", "#4da3ff"], ["White", "#ffffff"], ["Yellow", "#ffd84d"], ["Pink", "#ff6fb5"], ["Green", "#5fe08a"]];
+const trailColour = () => S.meta.trailColour || TRAIL_COLOURS[0][1];
+async function setTrailColour(c) {
+  S.meta.trailColour = c;
+  await saveMeta();
+  map.trailColour = c;
+  map.draw();
+  openMenu();                        // redraw the menu so the tick moves
+}
 function openMenu() {
   const busy = S.mode === "walk" || S.mode === "edit";     // mid-walk or checking: no switching to another screen
   const n = liveWalks().filter((w) => w.source !== "seed").length;
@@ -574,6 +584,11 @@ function openMenu() {
     ${stats}
     <p>${n} walk${n === 1 ? "" : "s"} saved in the app.</p>
     <p class="small">App build ${BUILD}</p>
+    <p class="small">Footprints colour:</p>
+    <div class="swatches">${TRAIL_COLOURS.map(([name, c]) => `<button class="secondary" data-colour="${c}">
+      <i style="background:${c}"></i>${c === trailColour() ? "✔ " : ""}${name}</button>`).join("")}
+      <label class="btn secondary"><i style="background:${trailColour()}"></i>${TRAIL_COLOURS.some(([, c]) => c === trailColour()) ? "" : "✔ "}Other…
+        <input type="color" id="mColour" value="${trailColour()}"></label></div>
     <div class="col">
       ${busy ? "" : `<button id="mImport">⇩ Import seed or backup file</button>`}
       <button id="mBackup" class="secondary">⇪ Share a backup</button>
@@ -600,7 +615,9 @@ function openMenu() {
     $("menu").close();
     render();
   };
-  $("menu").showModal();
+  $("menuBody").querySelectorAll("[data-colour]").forEach((b) => { b.onclick = () => setTrailColour(b.dataset.colour); });
+  $("mColour").onchange = (e) => setTrailColour(e.target.value);
+  if (!$("menu").open) $("menu").showModal();
 }
 
 // ---------- start ----------
