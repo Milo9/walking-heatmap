@@ -343,6 +343,20 @@
     return { edges, added, dropped, matched: true };
   }
 
+  // Per walk, oldest first: metres walked and metres walked for the first time (streets no earlier walk had).
+  // walks: [{ id, date, edges: [edge ids] }].
+  function walkStats(g, walks) {
+    const seen = new Set();
+    return [...walks].sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0)).map((w) => {
+      let m = 0, newM = 0;
+      for (const id of new Set(w.edges)) {
+        m += g.edges[id].m;
+        if (!seen.has(id)) { newM += g.edges[id].m; seen.add(id); }
+      }
+      return { id: w.id, date: w.date, m, newM };
+    });
+  }
+
   // Coverage of side streets: metres walked since `sinceMs` out of all side-street metres.
   function coverage(g, walks, sinceMs) {
     const walked = new Set();
@@ -470,7 +484,7 @@
   }
 
   const api = { buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
-    edgesNear, matchTrack, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
+    edgesNear, matchTrack, walkStats, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;
 })(this);

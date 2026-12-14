@@ -2,9 +2,10 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0 };
+const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
+  hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
-const BUILD = 10;   // kept equal to version.json by ship
+const BUILD = 11;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -99,12 +100,14 @@ function render() {
   map.heat = heatMap();
   map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
   if (S.mode === "pins" || S.mode === "home") map.plan = null;
-  map.highlight = S.mode === "edit" ? S.edit.edges : new Set();
-  map.track = S.walk ? S.walk.track.map((p) => toLocal(p[1], p[2])) : [];
+  const picked = S.mode === "history" && S.hist.sel ? histRows().find((r) => r.w.id === S.hist.sel) : null;
+  map.highlight = S.mode === "edit" ? S.edit.edges : picked ? new Set(picked.w.edges) : new Set();
+  const track = S.walk ? S.walk.track : picked && picked.w.track ? picked.w.track : [];
+  map.track = track.map((p) => toLocal(p[1], p[2]));
   map.pins = S.g ? livePins().map(pinLocal) : [];
   $("legend").hidden = !S.g;
-  $("lgPlan").textContent = S.mode === "edit" ? "to save" : "tonight";
-  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home";
+  $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : "tonight";
+  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || (S.mode === "history" && !picked);
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
   if (S.mode === "start") {
@@ -186,6 +189,29 @@ function render() {
       <p class="small">Tap the map to pin a great display. Tap a ★ to remove it.</p>
       <div class="row"><button id="pinsDone">✔ Done</button></div>`;
     $("pinsDone").onclick = () => toPlan(false);
+  } else if (S.mode === "history") {
+    if (picked) {
+      const { w, st } = picked;
+      const how = w.source === "seed" ? "Imported from the walk history file." : w.track ? "Saved from GPS." : "Saved from the plan.";
+      sheet.innerHTML = `<h2>${walkDate(w)} · ${km(st.m)}</h2>
+        <p>${st.newM >= 10 ? `${km(st.newM)} walked for the first time.` : "No streets walked for the first time."} ${how}</p>
+        <div class="row"><button id="histBack" class="secondary">← All walks</button><button id="histDone" class="secondary">✔ Done</button></div>`;
+      $("histBack").onclick = () => { S.hist.sel = null; render(); };
+    } else {
+      const rows = histRows();
+      const shown = rows.slice(0, S.hist.limit);
+      sheet.innerHTML = `<h2>Past walks: ${rows.length}</h2>
+        ${rows.length ? `<ul class="hist">${shown.map(({ w, st }) => `<li><button class="secondary" data-id="${w.id}">
+          <span><b>${walkDate(w)}</b>${w.source === "seed" ? ' <span class="small">imported</span>' : ""}</span>
+          <span>${km(st.m)} · ${st.newM >= 10 ? km(st.newM) + " new" : "no new"}</span></button></li>`).join("")}
+          ${rows.length > shown.length ? `<li><button id="histMore" class="link">Show more</button></li>` : ""}</ul>`
+        : "<p>No walks saved yet.</p>"}
+        <p class="small">Tap a walk to see it on the map. "New" = streets walked for the first time.</p>
+        <div class="row"><button id="histDone" class="secondary">✔ Done</button></div>`;
+      sheet.querySelectorAll(".hist [data-id]").forEach((b) => { b.onclick = () => showWalk(b.dataset.id); });
+      if ($("histMore")) $("histMore").onclick = () => { S.hist.limit += 40; render(); };
+    }
+    $("histDone").onclick = () => toPlan(false);
   } else if (S.mode === "saved") {
     sheet.innerHTML = `<h2>✔ Walk saved</h2>
       <p>This phone holds the only copy. Send a backup to yourself now?</p>
@@ -195,6 +221,24 @@ function render() {
   }
   map.draw();
   maybeShowUpdate();
+}
+
+// Saved walks, newest first, each with its stats ({ w, st }); w.edges are this graph's edge ids.
+function histRows() {
+  const walks = Planner.walksToIds(S.g, liveWalks());
+  const stats = new Map(Planner.walkStats(S.g, walks).map((st) => [st.id, st]));
+  return walks.map((w) => ({ w, st: stats.get(w.id) })).reverse();
+}
+function walkDate(w) {
+  const d = new Date(w.date);
+  const day = d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  return w.source === "seed" ? day : `${day}, ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+}
+function showWalk(id) {
+  S.hist.sel = id;
+  render();
+  const r = histRows().find((x) => x.w.id === id);
+  if (r) map.fitPoints(r.w.edges.flatMap((e) => { const xy = S.g.edges[e].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
 }
 
 function gpsNote(gps) {
@@ -412,6 +456,7 @@ function maybeShowUpdate() {
 
 // ---------- menu ----------
 function openMenu() {
+  const busy = S.mode === "walk" || S.mode === "edit";     // mid-walk or checking: no switching to another screen
   const n = liveWalks().filter((w) => w.source !== "seed").length;
   let stats = "";
   if (S.g) {
@@ -427,14 +472,16 @@ function openMenu() {
     <p>${n} walk${n === 1 ? "" : "s"} saved in the app.</p>
     <p class="small">App build ${BUILD}</p>
     <div class="col">
-      <button id="mImport">⇩ Import seed or backup file</button>
+      ${busy ? "" : `<button id="mImport">⇩ Import seed or backup file</button>`}
       <button id="mBackup" class="secondary">⇪ Share a backup</button>
-      ${S.g ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
-      ${S.g ? `<button id="mHome" class="secondary">⌂ Move home</button>` : ""}
+      ${S.g && !busy ? `<button id="mHistory" class="secondary">🗓 Past walks (${liveWalks().length})</button>` : ""}
+      ${S.g && !busy ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
+      ${S.g && !busy ? `<button id="mHome" class="secondary">⌂ Move home</button>` : ""}
       <button id="mUndo" class="secondary">↶ Undo the last saved walk</button>
       <a class="btn secondary" href="check.html">Device check</a>
     </div>`;
-  $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
+  if ($("mImport")) $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
+  if ($("mHistory")) $("mHistory").onclick = () => { $("menu").close(); S.hist = { sel: null, limit: 40 }; S.mode = "history"; render(); };
   $("mBackup").onclick = () => { $("menu").close(); backup(); };
   if ($("mHome")) $("mHome").onclick = () => { $("menu").close(); S.mode = "home"; render(); map.fitRadius(250, ...S.g.nodes[S.g.home]); };
   if ($("mPins")) $("mPins").onclick = () => { $("menu").close(); S.mode = "pins"; render(); };
