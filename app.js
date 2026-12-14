@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0 };
 const DAY = 86400000;
-const BUILD = 4;   // kept equal to version.json by ship
+const BUILD = 5;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -93,13 +93,13 @@ function render() {
   const sheet = $("sheet");
   map.heat = heatMap();
   map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
-  if (S.mode === "pins") map.plan = null;
+  if (S.mode === "pins" || S.mode === "home") map.plan = null;
   map.highlight = S.mode === "edit" ? S.edit.edges : new Set();
   map.track = S.walk ? S.walk.track.map((p) => toLocal(p[1], p[2])) : [];
   map.pins = S.g ? livePins().map(pinLocal) : [];
   $("legend").hidden = !S.g;
   $("lgPlan").textContent = S.mode === "edit" ? "to save" : "tonight";
-  $("lgPlan").parentElement.hidden = S.mode === "pins";
+  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home";
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
   if (S.mode === "start") {
@@ -169,6 +169,11 @@ function render() {
       <div class="row"><button id="saveWalk">✔ Save walk</button><button id="discard" class="secondary">✖ Don't save</button></div>`;
     $("saveWalk").onclick = saveEdit;
     $("discard").onclick = () => { if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; S.mode = "plan"; render(); } };
+  } else if (S.mode === "home") {
+    sheet.innerHTML = `<h2>⌂ Move home</h2>
+      <p class="small">Tap the map where home is. The ring snaps to the nearest street corner.</p>
+      <div class="row"><button id="homeDone" class="secondary">✖ Cancel</button></div>`;
+    $("homeDone").onclick = () => toPlan(false);
   } else if (S.mode === "pins") {
     const n = livePins().length;
     sheet.innerHTML = `<h2>★ Display pins: ${n}</h2>
@@ -275,6 +280,17 @@ function startEdit(edges, track) {
   map.fitPoints([...edges].flatMap((id) => { const xy = S.g.edges[id].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
 }
 async function onMapTap(x, y) {
+  if (S.mode === "home") {
+    const node = Planner.nodeNear(S.g, x, y);
+    Planner.setHome(S.g, node);
+    const [lat, lon] = toLatLon(...S.g.nodes[node]);
+    S.meta.home = { lat, lon };
+    delete S.meta.plan;
+    await saveMeta();
+    toast("⌂ Home moved; here is a new loop from there");
+    toPlan(true);
+    return;
+  }
   if (S.mode === "pins") {
     const hit = pinAt(x, y, 20 / map.view.scale);
     if (hit) await removePin(hit); else await addPin(x, y);
@@ -369,11 +385,13 @@ function openMenu() {
       <button id="mImport">⇩ Import seed or backup file</button>
       <button id="mBackup" class="secondary">⇪ Share a backup</button>
       ${S.g ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
+      ${S.g ? `<button id="mHome" class="secondary">⌂ Move home</button>` : ""}
       <button id="mUndo" class="secondary">↶ Undo the last saved walk</button>
       <a class="btn secondary" href="check.html">Device check</a>
     </div>`;
   $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
   $("mBackup").onclick = () => { $("menu").close(); backup(); };
+  if ($("mHome")) $("mHome").onclick = () => { $("menu").close(); S.mode = "home"; render(); map.fitRadius(250, ...S.g.nodes[S.g.home]); };
   if ($("mPins")) $("mPins").onclick = () => { $("menu").close(); S.mode = "pins"; render(); };
   $("mUndo").onclick = async () => {
     const last = [...S.walks].reverse().find((w) => w.source !== "seed" && !w.deleted);
@@ -390,6 +408,7 @@ function openMenu() {
 function load() {
   if (!S.seed) { S.mode = "start"; render(); return; }
   S.g = Planner.buildGraph(S.seed);
+  if (S.meta.home) Planner.setHome(S.g, Planner.nodeNear(S.g, ...toLocal(S.meta.home.lat, S.meta.home.lon)));
   map.setGraph(S.g);
   S.mode = "plan";
   if (!restorePlan()) makePlan(false);

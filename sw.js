@@ -1,6 +1,6 @@
 // Offline cache: serve the app's own files cache-first, refresh in the background.
 // The cache name carries the build so a new publish replaces the old files.
-const BUILD = 4;
+const BUILD = 5;
 const CACHE = `walks-${BUILD}`;
 const FILES = ["./", "index.html", "app.js", "planner.js", "store.js", "map.js", "check.html", "check.js", "style.css", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];

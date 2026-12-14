@@ -28,11 +28,17 @@
       return { id: i, key, a: e[0], b: e[1], m: e[2], cls: e[3], houses: e[4], name: seed.names[e[5]] || "", xy: e[6] };
     });
     const keyIndex = new Map(edges.map((e) => [e.key, e.id]));
-    const home = seed.home;
-    const [hx, hy] = nodes[home];
-    const dist = nodes.map(([x, y]) => Math.hypot(x - hx, y - hy));
-    edges.forEach((e) => { e.nearHome = dist[e.a] <= NEAR_HOME_M && dist[e.b] <= NEAR_HOME_M; });
-    return { nodes, edges, adj, home, dist, names: seed.names, keyIndex };
+    const g = { nodes, edges, adj, home: seed.home, dist: null, names: seed.names, keyIndex };
+    setHome(g, seed.home);
+    return g;
+  }
+
+  // Move home to a node: distances from home and the "near home" streets follow.
+  function setHome(g, node) {
+    g.home = node;
+    const [hx, hy] = g.nodes[node];
+    g.dist = g.nodes.map(([x, y]) => Math.hypot(x - hx, y - hy));
+    g.edges.forEach((e) => { e.nearHome = g.dist[e.a] <= NEAR_HOME_M && g.dist[e.b] <= NEAR_HOME_M; });
   }
 
   // history: Map edgeId → { last: ms timestamp, count }
@@ -317,7 +323,7 @@
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { buildGraph, walksToIds, tour, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
+  const api = { buildGraph, setHome, walksToIds, tour, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
     edgesNear, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;
