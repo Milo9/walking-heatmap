@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0 };
 const DAY = 86400000;
-const BUILD = 5;   // kept equal to version.json by ship
+const BUILD = 6;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -188,6 +188,7 @@ function render() {
     $("later").onclick = () => toPlan(true);
   }
   map.draw();
+  maybeShowUpdate();
 }
 
 function planPoints() {
@@ -365,6 +366,35 @@ function toast(text) {
   toast.timer = setTimeout(() => { t.hidden = true; }, 4000);
 }
 
+// ---------- new-version toast (pattern adopted from this portfolio's Disney Trivia app) ----------
+// Re-fetch index.html past every cache (?t= gets past the Pages CDN, no-store past the browser) and compare its
+// app.js?v= with the one this page loaded. Never shown mid-walk: it appears once the walk is saved or dropped.
+const UPDATE_EVERY_MS = 20 * 60 * 1000, UPDATE_MIN_GAP_MS = 60 * 1000;
+let lastUpdateCheck = 0, pendingUpdate = null;
+function loadedVersion() {
+  const s = document.querySelector('script[src*="app.js"]');
+  const m = s && s.getAttribute("src").match(/app\.js\?v=(\d+)/);
+  return m ? m[1] : null;
+}
+async function checkForUpdate() {
+  if (Date.now() - lastUpdateCheck < UPDATE_MIN_GAP_MS) return;
+  lastUpdateCheck = Date.now();
+  const current = loadedVersion();
+  if (!current) return;
+  try {
+    const res = await fetch("index.html?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) return;
+    const m = (await res.text()).match(/app\.js\?v=(\d+)/);
+    if (m && m[1] !== current) { pendingUpdate = m[1]; maybeShowUpdate(); }
+  } catch { /* offline: try again next time */ }
+}
+function maybeShowUpdate() {
+  if (!pendingUpdate || S.mode === "walk" || S.mode === "edit") return;
+  let dismissed = null;
+  try { dismissed = sessionStorage.getItem("updateDismissed"); } catch {}
+  if (dismissed !== pendingUpdate) $("updateToast").hidden = false;
+}
+
 // ---------- menu ----------
 function openMenu() {
   const n = liveWalks().filter((w) => w.source !== "seed").length;
@@ -449,7 +479,19 @@ async function main() {
   $("menuClose").onclick = () => $("menu").close();
   $("fileIn").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importFile(f); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.mode === "walk") keepAwake(); });
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
+    }).catch(() => {});
+  }
+  $("updateNow").onclick = () => location.reload();
+  $("updateLater").onclick = () => {
+    try { sessionStorage.setItem("updateDismissed", pendingUpdate); } catch {}
+    $("updateToast").hidden = true;
+  };
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForUpdate(); });
+  setInterval(() => { if (document.visibilityState === "visible") checkForUpdate(); }, UPDATE_EVERY_MS);
+  checkForUpdate();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if (new URLSearchParams(location.search).has("demo")) {
     S.seed = demoSeed();

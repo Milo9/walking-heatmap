@@ -9,7 +9,7 @@
   <title>Walking Heatmap</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body class="app">
   <header id="top"><span class="title">Walking Heatmap</span><button id="menuBtn" class="secondary small-btn">☰ Menu</button></header>
@@ -22,14 +22,16 @@
   </div>
   <section id="sheet"></section>
   <div id="toast" hidden></div>
+  <div id="updateToast" hidden><span>✨ A new version is ready</span>
+    <button id="updateNow">Update now</button><button id="updateLater" class="secondary">Later</button></div>
   <dialog id="menu">
     <div id="menuBody"></div>
     <button id="menuClose" class="secondary">Close</button>
   </dialog>
   <input type="file" id="fileIn" hidden>
-  <script src="planner.js"></script>
-  <script src="store.js"></script>
-  <script src="map.js"></script>
-  <script src="app.js"></script>
+  <script src="planner.js?v=6"></script>
+  <script src="store.js?v=6"></script>
+  <script src="map.js?v=6"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>
