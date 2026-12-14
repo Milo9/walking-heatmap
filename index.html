@@ -9,16 +9,21 @@
   <title>Walking Heatmap</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
-  <link rel="stylesheet" href="style.css?v=18">
+  <link rel="stylesheet" href="style.css?v=19">
 </head>
 <body class="app">
-  <header id="top"><span class="title">Walking Heatmap</span><button id="menuBtn" class="secondary small-btn">☰ Menu</button></header>
-  <canvas id="map"></canvas>
-  <div id="legend" hidden>
-    <span><i class="lg lg-plan"></i><span id="lgPlan">tonight</span></span>
-    <span><i class="lg lg-heat"></i><span id="lgHeat">walked (brighter = more)</span></span>
-    <span><i class="lg lg-new"></i>not yet</span>
-    <span>★ display</span>
+  <div id="mapWrap">
+    <canvas id="map"></canvas>
+    <button id="menuBtn" class="float" aria-label="Menu">☰<span id="demoTag" hidden> demo</span></button>
+    <button id="legend" class="float" hidden aria-label="Map key (tap to fold)">
+      <span class="lgFull">
+        <span><i class="lg lg-plan"></i><span id="lgPlan">tonight</span></span>
+        <span><i class="lg lg-heat"></i><span id="lgHeat">walked (brighter = more)</span></span>
+        <span><i class="lg lg-new"></i>not yet</span>
+        <span>★ display</span>
+      </span>
+      <span class="lgShort">Key<span id="lgRange"></span></span>
+    </button>
   </div>
   <section id="sheet"></section>
   <div id="toast" hidden></div>
@@ -29,10 +34,10 @@
     <button id="menuClose" class="secondary">Close</button>
   </dialog>
   <input type="file" id="fileIn" hidden>
-  <script src="planner.js?v=18"></script>
-  <script src="store.js?v=18"></script>
-  <script src="basemap.js?v=18"></script>
-  <script src="map.js?v=18"></script>
-  <script src="app.js?v=18"></script>
+  <script src="planner.js?v=19"></script>
+  <script src="store.js?v=19"></script>
+  <script src="basemap.js?v=19"></script>
+  <script src="map.js?v=19"></script>
+  <script src="app.js?v=19"></script>
 </body>
 </html>

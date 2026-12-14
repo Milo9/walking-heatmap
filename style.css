@@ -15,19 +15,32 @@ pre { white-space: pre-wrap; font-size: .8rem; background: #111; padding: .6rem;
 
 /* main app layout */
 body.app { padding: 0; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: none; }
-#top { display: flex; align-items: center; justify-content: space-between; padding: max(.5rem, env(safe-area-inset-top)) .8rem .4rem; }
-#top .title { font-weight: 700; }
 .small-btn { padding: .35rem .7rem; margin: 0; font-size: .9rem; }
-#map { flex: 1; width: 100%; min-height: 0; touch-action: none; display: block; }
-#legend { display: flex; gap: .9rem; justify-content: center; font-size: .78rem; padding: .3rem; opacity: .9; }
+/* The map fills everything above the sheet; the menu button and the key float over it. */
+#mapWrap { flex: 1; min-height: 0; position: relative; }
+#map { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+button.float { position: absolute; margin: 0; background: rgba(24, 28, 36, .82); color: #eee; border: 1.5px solid rgba(238, 238, 238, .55);
+  border-radius: 10px; font-weight: 600; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+#menuBtn { top: max(.6rem, env(safe-area-inset-top)); right: .6rem; min-width: 44px; min-height: 44px; padding: .3rem .7rem; font-size: 1.15rem; }
+#legend { left: .5rem; bottom: .5rem; max-width: calc(100% - 1rem); padding: .3rem .55rem; font-size: .74rem; font-weight: 500; text-align: left; }
 #legend[hidden] { display: none; }
+#legend .lgFull { display: flex; flex-wrap: wrap; gap: .15rem .8rem; }
+#legend .lgShort { display: none; font-weight: 600; }
+#legend.folded .lgFull { display: none; }
+#legend.folded .lgShort { display: inline; }
 .lg { display: inline-block; width: 22px; height: 0; vertical-align: middle; margin-right: .3rem; }
 .lg-plan { border-top: 3px dashed #101318; outline: 3px solid #fff; }
 .lg-heat { border-top: 5px solid rgb(255, 196, 110); }
 .lg-new { border-top: 1.5px solid #6b7385; }
-#sheet { background: #232836; border-radius: 16px 16px 0 0; padding: .8rem 1rem max(1rem, env(safe-area-inset-bottom)); }
-#sheet h2 { font-size: 1.1rem; margin: 0 0 .3rem; }
-#sheet p { margin: .3rem 0; }
+#sheet { background: #232836; border-radius: 16px 16px 0 0; padding: .6rem .8rem max(.6rem, env(safe-area-inset-bottom)); }
+#sheet h2 { font-size: 1.05rem; margin: 0 0 .2rem; }
+#sheet p { margin: .2rem 0; }
+#sheet .fold { cursor: pointer; }
+#sheet .fold::after { content: "▾"; opacity: .6; font-size: .9rem; float: right; margin-left: .5rem; }
+#sheet.folded .fold::after { content: "▴"; }
+#sheet.folded > :not(.fold) { display: none; }
+.row.tight { gap: .3rem; flex-wrap: nowrap; }
+.row.tight button { padding: .55rem .3rem; font-size: .9rem; white-space: nowrap; min-height: 44px; }
 .row { display: flex; flex-wrap: wrap; gap: .4rem; }
 .row button { flex: 1; margin: .25rem 0; }
 .swatches { display: flex; flex-wrap: wrap; gap: .35rem; margin: .2rem 0 .6rem; }

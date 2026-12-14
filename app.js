@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
-const BUILD = 18;   // kept equal to version.json by ship
+const BUILD = 19;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -99,6 +99,11 @@ function makeTour(longer) {
 }
 
 // ---------- rendering ----------
+// Fold the sheet down to its first line (plan and walk screens) for a bigger map; the map keeps its view.
+function toggleFold() {
+  S.folded = !S.folded;
+  $("sheet").classList.toggle("folded", S.folded);
+}
 function render() {
   const sheet = $("sheet");
   map.heat = heatMap(heatSince());     // the range picked in Heatmap applies on every screen
@@ -112,11 +117,14 @@ function render() {
   map.trailColour = trailColour();
   map.pins = S.g ? livePins().map(pinLocal) : [];
   $("legend").hidden = !S.g;
+  $("legend").classList.toggle("folded", !!S.meta.keyFolded);
+  $("lgRange").textContent = heatRange() === "all" ? "" : ` · ${heatRange()} days`;
   $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : "tonight";
   $("lgHeat").textContent = `walked (brighter = more)${heatRange() === "all" ? "" : `, last ${heatRange()} days`}`;
   $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "heat" || (S.mode === "history" && !picked);
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
+  sheet.classList.toggle("folded", !!S.folded && (S.mode === "plan" || S.mode === "walk"));
   if (S.mode === "start") {
     sheet.innerHTML = `<h2>Welcome</h2>
       <p>Import your seed file (made on the computer) to start. It stays on this phone.</p>
@@ -128,13 +136,13 @@ function render() {
     const nPins = livePins().length;
     const isTour = p && p.visited;
     sheet.innerHTML = p ? `
-      <h2>${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${p.minutes} min</h2>
-      <p>${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} of streets you haven't walked${p.houses ? `, about ${p.houses} houses` : ""}. ${p.turns.length} turns.</p>
-      <div class="row"><button id="startWalk">▶ Start walk</button><button id="walked" class="secondary">✔ We walked it</button></div>
-      <div class="row">${isTour
-        ? `<button id="newStreets" class="secondary">↻ New streets instead</button>${p.skipped.length ? `<button id="longer" class="secondary">＋ Longer, more ★</button>` : ""}`
-        : `<button id="another" class="secondary">↻ Another one</button>${nPins ? `<button id="tour" class="secondary">★ Lights tour</button>` : ""}`}
+      <h2 class="fold" id="foldBtn">${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${p.minutes} min</h2>
+      <p class="small">${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} new${p.houses ? `, about ${p.houses} houses` : ""}, ${p.turns.length} turns.</p>
+      <div class="row tight"><button id="startWalk">▶ Start</button><button id="walked" class="secondary">✔ Walked it</button>
         <button id="showTurns" class="secondary">☰ Turns</button></div>
+      <div class="row tight">${isTour
+        ? `<button id="newStreets" class="secondary">↻ New streets</button>${p.skipped.length ? `<button id="longer" class="secondary">＋ Longer</button>` : ""}`
+        : `<button id="another" class="secondary">↻ Another one</button>${nPins ? `<button id="tour" class="secondary">★ Lights tour</button>` : ""}`}</div>
       <ol id="turnList" class="turns" hidden>${p.turns.map((t) => `<li>${t.text}</li>`).join("")}</ol>
       ${nudge ? `<p class="nudge">⚠ ${nudge} walk${nudge > 1 ? "s" : ""} not backed up yet. <button id="backup2" class="link">Back up now</button></p>` : ""}`
       : `<h2>No loop found</h2><p>Try again, or check the seed file.</p><button id="another">↻ Try again</button>`;
@@ -147,21 +155,23 @@ function render() {
       $("startWalk").onclick = () => startWalk(null);
       $("walked").onclick = () => startEdit(new Set(p.steps.map((s) => s.e)), null);
       $("showTurns").onclick = () => { $("turnList").hidden = !$("turnList").hidden; };
+      $("foldBtn").onclick = toggleFold;
       if ($("backup2")) $("backup2").onclick = backup;
     }
   } else if (S.mode === "walk") {
     // Buttons are built once per walk; each GPS fix only updates the two text lines (a rebuild mid-tap loses the tap).
     if (sheet.dataset.mode !== "walk") {
       sheet.innerHTML = `
-        <p class="next" id="nextLine"></p>
+        <p class="next fold" id="nextLine"></p>
         <p class="small" id="walkInfo"></p>
-        <div class="row"><button id="finish">■ Finish walk</button><button id="recentre" class="secondary">◎ Centre</button>
-        <button id="cancelWalk" class="secondary">✖ Cancel</button></div>
-        ${S.walk.sim ? `<div class="row"><button id="simSpeed" class="secondary">⏩ ${S.walk.sim.speed}×</button>
-          <button id="simPause" class="secondary">⏸ Stop here</button></div>
-          <div class="row"><button id="simDetour" class="secondary">↪ Detour</button><button id="simLose" class="secondary">📶 Lose GPS 30 s</button></div>`
-        : `<button id="pinHere" class="secondary wide">★ Pin a great display here</button>`}`;
+        <div class="row tight"><button id="finish">■ Finish</button>${S.walk.sim ? "" : `<button id="pinHere" class="secondary">★ Pin display</button>`}
+        <button id="recentre" class="secondary">◎ Centre</button>
+        <button id="cancelWalk" class="secondary" aria-label="Cancel walk">✖</button></div>
+        ${S.walk.sim ? `<div class="row tight"><button id="simSpeed" class="secondary">⏩ ${S.walk.sim.speed}×</button>
+          <button id="simPause" class="secondary">⏸ Stop</button><button id="simDetour" class="secondary">↪ Detour</button>
+          <button id="simLose" class="secondary">📶 No GPS</button></div>` : ""}`;
       $("finish").onclick = finishWalk;
+      $("nextLine").onclick = toggleFold;
       if (S.walk.sim) simControls();
       else $("pinHere").onclick = async () => {
         if (!map.pos) return toast("Waiting for GPS…");
@@ -368,7 +378,7 @@ function simControls() {
   };
   $("simPause").onclick = () => {
     sim.paused = !sim.paused;
-    $("simPause").textContent = sim.paused ? "▶ Walk on" : "⏸ Stop here";
+    $("simPause").textContent = sim.paused ? "▶ Walk on" : "⏸ Stop";
   };
   $("simDetour").onclick = () => {
     const steps = Planner.detour(S.g, sim.steps, sim.stepOf[sim.idx]);
@@ -692,6 +702,7 @@ function demoBase(block) {
 async function main() {
   map = new MapView($("map"), onMapTap);
   $("menuBtn").onclick = openMenu;
+  $("legend").onclick = () => { S.meta.keyFolded = !S.meta.keyFolded; saveMeta(); $("legend").classList.toggle("folded", S.meta.keyFolded); };
   $("menuClose").onclick = () => $("menu").close();
   $("fileIn").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importFile(f); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.mode === "walk") keepAwake(); });
@@ -720,7 +731,7 @@ async function main() {
     const put = Store.put;
     Store.put = async () => {};        // demo: never save
     void put;
-    $("top").querySelector(".title").textContent = "Walking Heatmap · demo";
+    $("demoTag").hidden = false;
   } else {
     S.seed = (await Store.get("seed")) || null;
     S.walks = (await Store.get("walks")) || [];
