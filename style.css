@@ -22,6 +22,9 @@ body.app { padding: 0; height: 100dvh; display: flex; flex-direction: column; ov
 button.float { position: absolute; margin: 0; background: rgba(24, 28, 36, .82); color: #eee; border: 1.5px solid rgba(238, 238, 238, .55);
   border-radius: 10px; font-weight: 600; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
 #menuBtn { top: max(.6rem, env(safe-area-inset-top)); right: .6rem; min-width: 44px; min-height: 44px; padding: .3rem .7rem; font-size: 1.15rem; }
+#credit { position: absolute; top: max(.4rem, env(safe-area-inset-top)); left: .5rem; right: 4.5rem; font-size: .62rem; color: #c9d0dc;
+  text-shadow: 0 0 3px #000, 0 0 3px #000; pointer-events: none; }
+#credit[hidden] { display: none; }
 #legend { left: .5rem; bottom: .5rem; max-width: calc(100% - 1rem); padding: .3rem .55rem; font-size: .74rem; font-weight: 500; text-align: left; }
 #legend[hidden] { display: none; }
 #legend .lgFull { display: flex; flex-wrap: wrap; gap: .15rem .8rem; }

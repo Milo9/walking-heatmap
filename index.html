@@ -9,11 +9,12 @@
   <title>Walking Heatmap</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
-  <link rel="stylesheet" href="style.css?v=20">
+  <link rel="stylesheet" href="style.css?v=21">
 </head>
 <body class="app">
   <div id="mapWrap">
     <canvas id="map"></canvas>
+    <div id="credit" hidden></div>
     <button id="menuBtn" class="float" aria-label="Menu">☰<span id="demoTag" hidden> demo</span></button>
     <button id="legend" class="float" hidden aria-label="Map key (tap to fold)">
       <span class="lgFull">
@@ -34,10 +35,11 @@
     <button id="menuClose" class="secondary">Close</button>
   </dialog>
   <input type="file" id="fileIn" hidden>
-  <script src="planner.js?v=20"></script>
-  <script src="store.js?v=20"></script>
-  <script src="basemap.js?v=20"></script>
-  <script src="map.js?v=20"></script>
-  <script src="app.js?v=20"></script>
+  <script src="planner.js?v=21"></script>
+  <script src="store.js?v=21"></script>
+  <script src="basemap.js?v=21"></script>
+  <script src="imagery.js?v=21"></script>
+  <script src="map.js?v=21"></script>
+  <script src="app.js?v=21"></script>
 </body>
 </html>

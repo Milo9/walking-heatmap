@@ -2,10 +2,10 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
+const S = { seed: null, imagery: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
-const BUILD = 20;   // kept equal to version.json by ship
+const BUILD = 21;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -115,6 +115,9 @@ function render() {
   const track = S.walk ? S.walk.track : picked && picked.w.track ? picked.w.track : [];
   map.track = track.map((p) => toLocal(p[1], p[2]));
   map.trailColour = trailColour();
+  map.layer = shownLayer();
+  $("credit").hidden = !map.photosOn();
+  $("credit").textContent = map.photosOn() ? map.imagery.credit || "" : "";
   map.pins = S.g ? livePins().map(pinLocal) : [];
   $("legend").hidden = !S.g;
   $("legend").classList.toggle("folded", !!S.meta.keyFolded);
@@ -616,7 +619,20 @@ async function importFile(file) {
     await savePins();
     render();
     toast(`✔ Backup merged: ${S.walks.length - before} new walk(s)`);
-  } else toast("✖ Not a walks seed or backup file");
+  } else if (kind === "imagery") {
+    if (!Imagery.check(obj)) return toast("✖ That satellite file is incomplete");
+    if (!S.seed) return toast("✖ Import the street map (seed file) first");
+    if (!Imagery.sameOrigin(obj, S.seed)) return toast("✖ These photos were made for a different street map");
+    const tiles = {};
+    for (const [k, b64] of Object.entries(obj.tiles)) tiles[k] = new Blob([Imagery.bytes(b64)], { type: "image/jpeg" });
+    S.imagery = { ...obj, tiles };
+    await Store.put("imagery", S.imagery);
+    map.setImagery(S.imagery);
+    S.meta.layer = "satellite";
+    await saveMeta();
+    render();
+    toast(`✔ Satellite photos imported (${Object.keys(tiles).length} tiles)`);
+  } else toast("✖ Not a walks seed, backup or satellite file");
 }
 
 function toast(text) {
@@ -655,6 +671,17 @@ function maybeShowUpdate() {
   if (dismissed !== pendingUpdate) $("updateToast").hidden = false;
 }
 
+// ---------- map layers ----------
+const LAYERS = [["map", "Map"], ["satellite", "Satellite"], ["plain", "Plain"]];
+const photos = () => (S.imagery && S.seed && Imagery.sameOrigin(S.imagery, S.seed) ? S.imagery : null);
+const shownLayer = () => (S.meta.layer === "satellite" && !photos() ? "map" : S.meta.layer || "map");
+async function setLayer(l) {
+  S.meta.layer = l;
+  await saveMeta();
+  render();
+  openMenu();                        // redraw the menu so the tick moves
+}
+
 // ---------- menu ----------
 const TRAIL_COLOURS = [["Blue", "#4da3ff"], ["White", "#ffffff"], ["Yellow", "#ffd84d"], ["Pink", "#ff6fb5"], ["Green", "#5fe08a"]];
 const trailColour = () => S.meta.trailColour || TRAIL_COLOURS[0][1];
@@ -681,13 +708,17 @@ function openMenu() {
     ${stats}
     <p>${n} walk${n === 1 ? "" : "s"} saved in the app.</p>
     <p class="small">App build ${BUILD}</p>
+    <p class="small">Map layer:</p>
+    <div class="swatches">${LAYERS.map(([k, name]) => `<button class="secondary" data-layer="${k}"${k === "satellite" && !photos()
+      ? " disabled" : ""}>${k === shownLayer() ? "✔ " : ""}${name}</button>`).join("")}</div>
+    ${photos() ? "" : `<p class="small">Satellite needs a satellite photo file: import it below.</p>`}
     <p class="small">Footprints colour:</p>
     <div class="swatches">${TRAIL_COLOURS.map(([name, c]) => `<button class="secondary" data-colour="${c}">
       <i style="background:${c}"></i>${c === trailColour() ? "✔ " : ""}${name}</button>`).join("")}
       <label class="btn secondary"><i style="background:${trailColour()}"></i>${TRAIL_COLOURS.some(([, c]) => c === trailColour()) ? "" : "✔ "}Other…
         <input type="color" id="mColour" value="${trailColour()}"></label></div>
     <div class="col">
-      ${busy ? "" : `<button id="mImport">⇩ Import seed or backup file</button>`}
+      ${busy ? "" : `<button id="mImport">⇩ Import a seed, backup or satellite file</button>`}
       <button id="mBackup" class="secondary">⇪ Share a backup</button>
       ${S.mode === "plan" && S.plan ? `<button id="mSim" class="secondary">🧪 Simulate tonight's walk</button>` : ""}
       ${S.g && !busy ? `<button id="mHeat" class="secondary">◐ Heatmap</button>` : ""}
@@ -719,6 +750,7 @@ function openMenu() {
     $("menu").close();
     render();
   };
+  $("menuBody").querySelectorAll("[data-layer]").forEach((b) => { b.onclick = () => setLayer(b.dataset.layer); });
   $("menuBody").querySelectorAll("[data-colour]").forEach((b) => { b.onclick = () => setTrailColour(b.dataset.colour); });
   $("mColour").onchange = (e) => setTrailColour(e.target.value);
   if (!$("menu").open) $("menu").showModal();
@@ -730,6 +762,7 @@ function load() {
   S.g = Planner.buildGraph(S.seed);
   if (S.meta.home) Planner.setHome(S.g, Planner.nodeNear(S.g, ...toLocal(S.meta.home.lat, S.meta.home.lon)));
   map.setGraph(S.g, S.seed.base);
+  map.setImagery(photos());
   S.mode = "plan";
   if (!restorePlan()) makePlan(false);
   render();
@@ -790,6 +823,42 @@ function demoBase(block) {
     lines, line_kinds: ["stream", "river", "rail"], buildings };
 }
 
+// ?demo photos: invented, drawn from the demo grid itself (grass, trees, roads, roofs, a pond).
+async function demoImagery(seed) {
+  const size = 1024, half = 900, mpp = (2 * half) / size;
+  const c = document.createElement("canvas"); c.width = c.height = size;
+  const x = c.getContext("2d");
+  const ring = (xy) => { x.beginPath(); for (let i = 0; i < xy.length; i += 2) x.lineTo((xy[i] + half) / mpp, (half - xy[i + 1]) / mpp); x.closePath(); };
+  x.fillStyle = "#56603f"; x.fillRect(0, 0, size, size);
+  let r = 7; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 2500; i++) {
+    x.fillStyle = rnd() < 0.5 ? "rgba(34, 52, 28, 0.55)" : "rgba(120, 126, 88, 0.35)";
+    x.beginPath(); x.arc(rnd() * size, rnd() * size, 1.5 + rnd() * 6, 0, 7); x.fill();
+  }
+  const b = Basemap.decode(seed.base);
+  x.fillStyle = "#2f4a55";
+  for (const a of b.areas) if (a.kind === "water") for (const rg of a.rings) { ring(rg); x.fill(); }
+  x.strokeStyle = "#8b8a84"; x.lineWidth = 9 / mpp; x.lineCap = "round";
+  for (const e of seed.edges) {
+    const xy = e[6]; x.beginPath();
+    for (let i = 0; i < xy.length; i += 2) x.lineTo((xy[i] + half) / mpp, (half - xy[i + 1]) / mpp);
+    x.stroke();
+  }
+  x.fillStyle = "#9d8f80";
+  for (const rg of b.buildings) { ring(rg.xy); x.fill(); }
+  const blob = (cv) => new Promise((res) => cv.toBlob(res, "image/jpeg", 0.8));
+  const cut = (sx, sy, sw, out) => {
+    const t = document.createElement("canvas"); t.width = t.height = 512;
+    t.getContext("2d").drawImage(c, sx, sy, sw, sw, 0, 0, 512, 512);
+    return blob(t).then((bl) => { tiles[out] = bl; });
+  };
+  const tiles = {};
+  await Promise.all([cut(0, 0, 512, "0/0/0"), cut(512, 0, 512, "0/1/0"), cut(0, 512, 512, "0/0/1"), cut(512, 512, 512, "0/1/1"),
+    cut(0, 0, 1024, "1/0/0")]);
+  return { v: 1, kind: "walks-imagery", origin: seed.origin, x0: -half, y1: half, tile: 512, credit: "Demo: invented photos",
+    levels: [{ w: 1024, h: 1024, mx: mpp, my: mpp }, { w: 512, h: 512, mx: 2 * mpp, my: 2 * mpp }], tiles };
+}
+
 async function main() {
   map = new MapView($("map"), onMapTap);
   $("menuBtn").onclick = openMenu;
@@ -815,6 +884,7 @@ async function main() {
     S.seed = demoSeed();
     S.walks = Store.seedWalks(S.seed);
     S.meta = {};
+    S.imagery = await demoImagery(S.seed);
     S.pins = [114, 143].map((n, i) => {      // two invented displays near the demo home
       const [lat, lon] = toLatLon(...S.seed.nodes[n]);
       return { id: `demo-${i}`, date: "", savedAt: "", lat, lon };
@@ -828,6 +898,7 @@ async function main() {
     S.walks = (await Store.get("walks")) || [];
     S.pins = (await Store.get("pins")) || [];
     S.meta = (await Store.get("meta")) || {};
+    S.imagery = (await Store.get("imagery")) || null;
   }
   load();
 }

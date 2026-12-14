@@ -46,8 +46,9 @@
     return { kind: "walks-export", v: 1, exportedAt: now, walks: walks.filter((w) => w.source !== "seed"), pins: pins || [] };
   }
 
-  // What kind of file was imported: "seed", "export" or null.
+  // What kind of file was imported: "seed", "export", "imagery" or null.
   function fileKind(obj) {
+    if (obj && obj.kind === "walks-imagery" && obj.v === 1 && obj.tiles) return "imagery";
     if (obj && obj.kind === "walks-seed" && obj.v === 1 && Array.isArray(obj.edges)) return "seed";
     if (obj && obj.kind === "walks-export" && obj.v === 1 && Array.isArray(obj.walks)) return "export";
     return null;

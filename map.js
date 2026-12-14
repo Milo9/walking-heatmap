@@ -1,12 +1,15 @@
-// Canvas map drawn from the street graph (no tiles, works offline). Pan with one finger, pinch to zoom.
+// Canvas map drawn from the street graph (works offline; photo tiles come only from an imported file). Pan with one finger, pinch to zoom.
 // Never colour alone: walked = brighter and thicker with use, tonight = white casing with dark dashes,
 // not walked = thin grey; paths are dashed thin lines. Mid-walk, tonight's walked part is a thin faint line.
 // Under the streets, a quiet background from the seed (buildings, parks, water) and street names on top.
+// Layers: "map" (that background), "satellite" (imported aerial photos, dimmed) or "plain" (streets only).
 (function (root) {
   "use strict";
 
   const BG = "#14171e";
-  const BUILDINGS_FROM = 0.2;   // px per metre: below this a house is under ~2 px and buildings are skipped
+  const BUILDINGS_FROM = 0.2;
+  const PHOTO_CACHE = 64;       // decoded photo tiles kept (about 1 MB each); the smallest level is always kept
+  const PHOTO_VEIL = "rgba(10, 12, 18, 0.32)";   // dims the photos so the street lines stay brightest   // px per metre: below this a house is under ~2 px and buildings are skipped
   // Background look. Kinds differ by brightness, outline and texture (dots = park, hatching = wood, waves = water,
   // crosses = cemetery), never by hue alone; all stay darker than the thin grey "not yet" streets.
   const STYLE = {
@@ -55,6 +58,10 @@
       this.base = null;               // decoded background map, or null
       this.runs = [];                 // street-name runs for labels
       this.style = STYLE;
+      this.layer = "map";
+      this.imagery = null;            // { x0, y1, tile, levels, credit, tiles: { key: Blob } } or null
+      this._photos = new Map();       // key → decoded tile, oldest use first
+      this._decoding = new Set();
       this._patterns = new Map();
       this._frame = 0;
       this._bind();
@@ -67,6 +74,15 @@
       this.runs = Basemap.labelRuns(g);
       this.fitRadius(1400);
     }
+
+    setImagery(im) {
+      for (const b of this._photos.values()) if (b.close) b.close();
+      this._photos.clear();
+      this.imagery = im || null;
+      this.draw();
+    }
+
+    photosOn() { return this.layer === "satellite" && !!this.imagery; }
 
     // Coalesce redraws from pointer moves to one per frame.
     requestDraw() {
@@ -124,11 +140,21 @@
       if (!g) return;
       ctx.lineCap = "round"; ctx.lineJoin = "round";
       const zoom = Math.max(0.6, Math.min(2, this.view.scale / 0.35));
-      if (this.base) this._drawBase();
+      const photos = this.photosOn();
+      if (photos) this._drawPhotos();
+      else if (this.base && this.layer !== "plain") this._drawBase();
 
+      if (photos) {                       // over photos, a dark casing keeps the thin "not yet" lines readable
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+        for (const e of g.edges) {
+          if (this.heat.has(e.id)) continue;
+          ctx.lineWidth = (e.cls === "main" ? 2.2 : e.cls === "path" ? 1 : 1.5) * zoom + 2.5;
+          this._path(e.xy); ctx.stroke();
+        }
+      }
       for (const e of g.edges) {          // streets not walked: thin grey; paths dashed
         if (this.heat.has(e.id)) continue;
-        ctx.strokeStyle = e.cls === "main" ? "#6b7385" : "#4a5162";
+        ctx.strokeStyle = photos ? (e.cls === "main" ? "#b9c0cc" : "#99a1ae") : e.cls === "main" ? "#6b7385" : "#4a5162";
         ctx.lineWidth = (e.cls === "main" ? 2.2 : e.cls === "path" ? 1 : 1.5) * zoom;
         ctx.setLineDash(e.cls === "path" ? [3 * zoom, 4 * zoom] : []);
         this._path(e.xy); ctx.stroke();
@@ -189,6 +215,44 @@
         ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(px, py, 9, 0, 2 * Math.PI); ctx.fill();
         ctx.fillStyle = "#101318"; ctx.beginPath(); ctx.arc(px, py, 5, 0, 2 * Math.PI); ctx.fill();
       }
+    }
+
+    // Aerial photos: the smallest level under everything (always ready), the sharp level on top as tiles decode.
+    _drawPhotos() {
+      const ctx = this.ctx, im = this.imagery, W = this.c.clientWidth, H = this.c.clientHeight;
+      const [x0, y1] = this.toWorld(0, 0), [x1, y0] = this.toWorld(W, H), box = [x0, y0, x1, y1];
+      const top = im.levels.length - 1, z = Imagery.levelFor(im, this.view.scale * (window.devicePixelRatio || 1));
+      for (const lv of z === top ? [top] : [top, z]) {
+        for (const t of Imagery.tilesIn(im, lv, box)) {
+          const bmp = this._photo(t.key, lv === top);
+          if (!bmp) continue;
+          const [sx0, sy0] = this.toScreen(t.rect[0], t.rect[3]), [sx1, sy1] = this.toScreen(t.rect[2], t.rect[1]);
+          const l = Math.floor(sx0), tp = Math.floor(sy0);       // whole pixels: no hairline seams between tiles
+          ctx.drawImage(bmp, l, tp, Math.ceil(sx1) - l, Math.ceil(sy1) - tp);
+        }
+      }
+      ctx.fillStyle = PHOTO_VEIL;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    _photo(key, keep) {
+      const hit = this._photos.get(key);
+      if (hit) { this._photos.delete(key); this._photos.set(key, hit); return hit; }
+      if (this._decoding.has(key)) return null;
+      const im = this.imagery, blob = im.tiles[key];
+      this._decoding.add(key);
+      createImageBitmap(blob).then((bmp) => {
+        this._decoding.delete(key);
+        if (this.imagery !== im) { if (bmp.close) bmp.close(); return; }
+        bmp.keep = keep;
+        this._photos.set(key, bmp);
+        for (const [k, b] of this._photos) {
+          if (this._photos.size <= PHOTO_CACHE) break;
+          if (!b.keep) { if (b.close) b.close(); this._photos.delete(k); }
+        }
+        this.requestDraw();
+      }).catch(() => { this._decoding.delete(key); });
+      return null;
     }
 
     _visible() {                           // the world box on screen, with a margin
