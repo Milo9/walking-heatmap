@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0 };
 const DAY = 86400000;
-const BUILD = 6;   // kept equal to version.json by ship
+const BUILD = 7;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -366,7 +366,7 @@ function toast(text) {
   toast.timer = setTimeout(() => { t.hidden = true; }, 4000);
 }
 
-// ---------- new-version toast (pattern adopted from this portfolio's Disney Trivia app) ----------
+// ---------- new-version toast ----------
 // Re-fetch index.html past every cache (?t= gets past the Pages CDN, no-store past the browser) and compare its
 // app.js?v= with the one this page loaded. Never shown mid-walk: it appears once the walk is saved or dropped.
 const UPDATE_EVERY_MS = 20 * 60 * 1000, UPDATE_MIN_GAP_MS = 60 * 1000;
