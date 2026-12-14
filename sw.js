@@ -1,7 +1,7 @@
 // Offline cache, network-first: with a connection
 // every launch gets the newest files; without one (or on a stalled connection) the cached copy is served.
 // The cache name carries the build so a new publish replaces the old files.
-const BUILD = 17;
+const BUILD = 18;
 const CACHE = `walks-${BUILD}`;
 const V = `?v=${BUILD}`;
 const FILES = ["./", "index.html", "app.js" + V, "planner.js" + V, "store.js" + V, "basemap.js" + V, "map.js" + V, "style.css" + V,

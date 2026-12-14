@@ -102,10 +102,56 @@
 
   // Where a label of `w` px fits on a segment at `scale` px/m: centre and an upright angle, or null.
   function labelSpot(seg, w, scale) {
-    if (seg.len * scale < w + 16) return null;
+    return labelSpots(seg, w, scale)[0] || null;
+  }
+
+  // Every place a label fits along a segment, middle first, then sliding toward either end.
+  function labelSpots(seg, w, scale) {
+    const L = seg.len * scale;
+    if (L < w + 16) return [];
     let ang = Math.atan2(seg.by - seg.ay, seg.bx - seg.ax);   // world angle (y up)
     if (ang > Math.PI / 2) ang -= Math.PI; else if (ang < -Math.PI / 2) ang += Math.PI;
-    return { x: (seg.ax + seg.bx) / 2, y: (seg.ay + seg.by) / 2, ang };
+    const half = (w / 2 + 8) / L, out = [];
+    for (const t of [0.5, 0.35, 0.65, 0.2, 0.8, 0.08, 0.92]) {
+      if (t < half || t > 1 - half) continue;
+      out.push({ x: seg.ax + t * (seg.bx - seg.ax), y: seg.ay + t * (seg.by - seg.ay), ang });
+    }
+    return out;
+  }
+
+  // Screen cells already covered by tonight's route, footprints and markers, so labels can keep off them.
+  class Occupancy {
+    constructor(w, h, cell = 6) {
+      this.cell = cell; this.cols = Math.ceil(w / cell) + 1; this.rows = Math.ceil(h / cell) + 1;
+      this.bits = new Uint8Array(this.cols * this.rows);
+    }
+    _mark(x, y, r) {
+      const c = this.cell, c0 = Math.floor((x - r) / c), c1 = Math.floor((x + r) / c);
+      const r0 = Math.floor((y - r) / c), r1 = Math.floor((y + r) / c);
+      for (let j = Math.max(0, r0); j <= Math.min(this.rows - 1, r1); j++)
+        for (let i = Math.max(0, c0); i <= Math.min(this.cols - 1, c1); i++) this.bits[j * this.cols + i] = 1;
+    }
+    circle(x, y, r) { this._mark(x, y, r); }
+    // A line of half-width r through screen points [x0, y0, x1, y1, ...].
+    line(pts, r) {
+      for (let k = 2; k < pts.length; k += 2) {
+        const ax = pts[k - 2], ay = pts[k - 1], bx = pts[k], by = pts[k + 1];
+        const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / (this.cell / 2)));
+        for (let s = 0; s <= n; s++) this._mark(ax + (bx - ax) * s / n, ay + (by - ay) * s / n, r);
+      }
+    }
+    has(x, y) {
+      const i = Math.floor(x / this.cell), j = Math.floor(y / this.cell);
+      return i >= 0 && j >= 0 && i < this.cols && j < this.rows && this.bits[j * this.cols + i] === 1;
+    }
+    // Is any part of a w x h label centred at (x, y), turned by `ang` (screen radians), on a covered cell?
+    hitsBox(x, y, w, h, ang) {
+      const c = Math.cos(ang), s = Math.sin(ang), step = this.cell / 2;
+      for (let u = -w / 2; u <= w / 2 + 0.01; u += step)
+        for (const v of [-h / 2, 0, h / 2])
+          if (this.has(x + u * c - v * s, y + u * s + v * c)) return true;
+      return false;
+    }
   }
 
   // The part of a segment inside box [x0, y0, x1, y1] (Liang-Barsky), or null.
@@ -121,7 +167,7 @@
     return { ax, ay, bx, by, len: Math.hypot(bx - ax, by - ay) };
   }
 
-  const api = { clipSeg, decode, decodeRing, labelRuns, labelSpot, simplify };
+  const api = { Occupancy, clipSeg, decode, decodeRing, labelRuns, labelSpot, labelSpots, simplify };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Basemap = api;
 })(this);

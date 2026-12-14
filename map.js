@@ -256,24 +256,45 @@
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       const placed = [], W = this.c.clientWidth, H = this.c.clientHeight;
       const [x0, y1] = this.toWorld(8, 8), [x1, y0] = this.toWorld(W - 8, H - 8), view = [x0, y0, x1, y1];
+      const busy = this._busy(W, H), h = L.size + 4;
       for (const r of runs) {
         const w = ctx.measureText(r.name).width;
-        for (const whole of r.segs) {
-          const seg = Basemap.clipSeg(whole, view);      // centre the label on the part on screen
-          const spot = seg && Basemap.labelSpot(seg, w, scale);
-          if (!spot) continue;
-          const [sx, sy] = this.toScreen(spot.x, spot.y);
-          const c = Math.abs(Math.cos(spot.ang)), s = Math.abs(Math.sin(spot.ang)), h = L.size + 4;
-          const box = [sx - (w * c + h * s) / 2, sy - (w * s + h * c) / 2, sx + (w * c + h * s) / 2, sy + (w * s + h * c) / 2];
-          if (placed.some((p) => box[0] < p[2] && box[2] > p[0] && box[1] < p[3] && box[3] > p[1])) continue;
-          placed.push(box);
-          ctx.save(); ctx.translate(sx, sy); ctx.rotate(-spot.ang);
-          ctx.lineWidth = 3.5; ctx.strokeStyle = BG; ctx.strokeText(r.name, 0, 0.5);
-          ctx.fillStyle = L.colour; ctx.fillText(r.name, 0, 0.5);
-          ctx.restore();
-          break;
+        let spot = null;
+        for (const whole of r.segs) {      // the first spot on screen clear of the route, footprints and other names
+          const seg = Basemap.clipSeg(whole, view);
+          for (const sp of seg ? Basemap.labelSpots(seg, w, scale) : []) {
+            const [sx, sy] = this.toScreen(sp.x, sp.y);
+            if (busy.hitsBox(sx, sy, w + 4, h, -sp.ang)) continue;
+            const c = Math.abs(Math.cos(sp.ang)), s = Math.abs(Math.sin(sp.ang));
+            const box = [sx - (w * c + h * s) / 2, sy - (w * s + h * c) / 2, sx + (w * c + h * s) / 2, sy + (w * s + h * c) / 2];
+            if (placed.some((p) => box[0] < p[2] && box[2] > p[0] && box[1] < p[3] && box[3] > p[1])) continue;
+            spot = { sx, sy, ang: sp.ang, box };
+            break;
+          }
+          if (spot) break;
         }
+        if (!spot) continue;               // no clear spot: this street goes unnamed on this view
+        placed.push(spot.box);
+        ctx.save(); ctx.translate(spot.sx, spot.sy); ctx.rotate(-spot.ang);
+        ctx.lineWidth = 3.5; ctx.strokeStyle = BG; ctx.strokeText(r.name, 0, 0.5);
+        ctx.fillStyle = L.colour; ctx.fillText(r.name, 0, 0.5);
+        ctx.restore();
       }
+    }
+
+    // What labels must keep off: tonight's route, turn numbers, footprints, pins, home and the walker.
+    _busy(W, H) {
+      const occ = new Basemap.Occupancy(W, H), zoom = Math.max(0.6, Math.min(2, this.view.scale / 0.35));
+      const scr = (xy) => { const out = []; for (let i = 0; i < xy.length; i += 2) out.push(...this.toScreen(xy[i], xy[i + 1])); return out; };
+      if (this.plan) {
+        for (const s of this.plan.steps) occ.line(scr(this.g.edges[s.e].xy), 4 * zoom + 2);
+        for (const t of this.plan.turns) occ.circle(...this.toScreen(t.at[0], t.at[1]), 13);
+      }
+      if (this.track.length > 1) occ.line(scr(this.track.flat()), 3);
+      for (const [x, y] of this.pins) occ.circle(...this.toScreen(x, y), 13);
+      if (this.g) occ.circle(...this.toScreen(...this.g.nodes[this.g.home]), 12);
+      if (this.pos) occ.circle(...this.toScreen(this.pos.x, this.pos.y), 12);
+      return occ;
     }
 
     _star(cx, cy) {
