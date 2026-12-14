@@ -4,6 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null };
 const DAY = 86400000;
+const BUILD = 3;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -61,6 +62,7 @@ function render() {
   $("legend").hidden = !S.g;
   $("lgPlan").textContent = S.mode === "edit" ? "to save" : "tonight";
 
+  if (S.mode !== "walk") sheet.dataset.mode = S.mode;
   if (S.mode === "start") {
     sheet.innerHTML = `<h2>Welcome</h2>
       <p>Import your seed file (made on the computer) to start. It stays on this phone.</p>
@@ -79,23 +81,30 @@ function render() {
       : `<h2>No loop found</h2><p>Try again, or check the seed file.</p><button id="another">↻ Try again</button>`;
     $("another").onclick = () => { makePlan(true); render(); map.fitPoints(planPoints()); };
     if (p) {
-      $("startWalk").onclick = startWalk;
+      $("startWalk").onclick = () => startWalk(null);
       $("walked").onclick = () => startEdit(new Set(p.steps.map((s) => s.e)), null);
       $("showTurns").onclick = () => { $("turnList").hidden = !$("turnList").hidden; };
       if ($("backup2")) $("backup2").onclick = backup;
     }
   } else if (S.mode === "walk") {
+    // Buttons are built once per walk; each GPS fix only updates the two text lines (a rebuild mid-tap loses the tap).
+    if (sheet.dataset.mode !== "walk") {
+      sheet.innerHTML = `
+        <p class="next" id="nextLine"></p>
+        <p class="small" id="walkInfo"></p>
+        <div class="row"><button id="finish">■ Finish walk</button><button id="recentre" class="secondary">◎ Centre</button>
+        <button id="cancelWalk" class="secondary">✖ Cancel</button></div>`;
+      $("finish").onclick = finishWalk;
+      $("recentre").onclick = () => { map.follow = true; centreOnMe(); };
+      $("cancelWalk").onclick = () => { if (confirm("Stop without saving this walk?")) stopWalk(false); };
+      sheet.dataset.mode = "walk";
+    }
     const w = S.walk;
     const next = nextTurn();
     const mins = Math.floor((Date.now() - w.started) / 60000);
-    sheet.innerHTML = `
-      <p class="next">${next ? `<b>${next.n}</b> ${next.text}${next.dist != null ? ` · ${Math.round(next.dist / 10) * 10} m` : ""}` : "Last stretch: head home"}</p>
-      <p class="small">${mins} min walking · GPS ${w.status}</p>
-      <div class="row"><button id="finish">■ Finish walk</button><button id="recentre" class="secondary">◎ Centre</button>
-      <button id="cancelWalk" class="secondary">✖ Cancel</button></div>`;
-    $("finish").onclick = finishWalk;
-    $("recentre").onclick = () => { map.follow = true; centreOnMe(); };
-    $("cancelWalk").onclick = () => { if (confirm("Stop without saving this walk?")) stopWalk(false); };
+    $("nextLine").innerHTML = next ? `<b>${next.n}</b> ${next.text}${next.dist != null ? ` · ${Math.round(next.dist / 10) * 10} m` : ""}`
+      : "Last stretch: head home";
+    $("walkInfo").textContent = `${mins} min walking · GPS ${w.status}`;
   } else if (S.mode === "edit") {
     const e = S.edit;
     const m = [...e.edges].reduce((sum, id) => sum + S.g.edges[id].m, 0);
@@ -132,9 +141,10 @@ let watchId = null, wake = null, tick = null;
 async function keepAwake() {
   try { if ("wakeLock" in navigator) wake = await navigator.wakeLock.request("screen"); } catch { wake = null; }
 }
-function startWalk() {
-  S.walk = { started: Date.now(), track: [], status: "starting…", progress: 0 };
-  S.meta.walk = { day: todayKey(), started: S.walk.started, track: [] };
+function startWalk(resume) {
+  const started = resume ? resume.started : Date.now(), track = resume ? resume.track || [] : [];
+  S.walk = { started, track, status: "starting…", progress: 0 };
+  S.meta.walk = { day: todayKey(), started, track };
   S.mode = "walk";
   map.follow = true;
   keepAwake();
@@ -169,7 +179,7 @@ function nextTurn() {
   if (!p || !p.turns.length) return null;
   if (!map.pos) return { ...p.turns[0], dist: null };
   let best = S.walk.progress, bd = Infinity;
-  for (let i = S.walk.progress; i < Math.min(p.steps.length, S.walk.progress + 25); i++) {
+  for (let i = S.walk.progress; i < Math.min(p.steps.length, S.walk.progress + 6); i++) {
     for (const [x, y] of Planner.stepPoints(S.g, p.steps[i])) {
       const d = Math.hypot(x - map.pos.x, y - map.pos.y);
       if (d < bd) { bd = d; best = i; }
@@ -285,6 +295,7 @@ function openMenu() {
   $("menuBody").innerHTML = `
     ${stats}
     <p>${n} walk${n === 1 ? "" : "s"} saved in the app.</p>
+    <p class="small">App build ${BUILD}</p>
     <div class="col">
       <button id="mImport">⇩ Import seed or backup file</button>
       <button id="mBackup" class="secondary">⇪ Share a backup</button>
@@ -316,9 +327,7 @@ function load() {
   const w = S.meta.walk;
   if (w && w.day === todayKey() && S.plan) {
     toast("A walk was in progress: continuing it");
-    startWalk();
-    S.walk.started = w.started;
-    S.walk.track = w.track || [];
+    startWalk(w);
   }
 }
 

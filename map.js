@@ -86,8 +86,8 @@
       const max = Math.max(1, ...this.heat.values());
       for (const [id, n] of this.heat) {  // walked: brighter and thicker the more often
         const t = Math.log(1 + n) / Math.log(1 + max);
-        ctx.strokeStyle = `rgba(255, 196, 110, ${0.4 + 0.6 * t})`;
-        ctx.lineWidth = (2.2 + 4.5 * t) * zoom;
+        ctx.strokeStyle = `rgba(255, 196, 110, ${0.6 + 0.4 * t})`;
+        ctx.lineWidth = (3 + 4 * t) * zoom;
         this._path(g.edges[id].xy); ctx.stroke();
       }
       for (const id of this.highlight) {   // streets toggled on the summary map
