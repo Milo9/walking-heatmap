@@ -15,6 +15,7 @@
       this.track = [];
       this.pos = null;
       this.highlight = new Set();
+      this.pins = [];
       this.view = { cx: 0, cy: 0, scale: 0.3 };
       this.follow = false;
       this.pointers = new Map();
@@ -113,6 +114,7 @@
         ctx.strokeStyle = "rgba(255,255,255,0.85)"; ctx.lineWidth = 2; ctx.setLineDash([1, 5]);
         this._path(this.track.flat()); ctx.stroke(); ctx.setLineDash([]);
       }
+      for (const [x, y] of this.pins) this._star(...this.toScreen(x, y));   // pinned displays: white stars
       const [hx, hy] = this.toScreen(...g.nodes[g.home]);   // home: hollow ring
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4; ctx.fillStyle = "#14171e";
       ctx.beginPath(); ctx.arc(hx, hy, 9, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
@@ -123,6 +125,19 @@
         ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(px, py, 9, 0, 2 * Math.PI); ctx.fill();
         ctx.fillStyle = "#101318"; ctx.beginPath(); ctx.arc(px, py, 5, 0, 2 * Math.PI); ctx.fill();
       }
+    }
+
+    _star(cx, cy) {
+      const ctx = this.ctx, R = 11, r = 4.8;
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? r : R;
+        const x = cx + rad * Math.cos(a), y = cy + rad * Math.sin(a);
+        if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2;
+      ctx.fill(); ctx.stroke();
     }
 
     _bind() {

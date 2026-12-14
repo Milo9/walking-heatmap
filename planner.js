@@ -260,12 +260,64 @@
     return { total, done, share: total ? done / total : 0 };
   }
 
+  // Lights tour: a loop from home through as many pinned nodes as fit within maxM, by cheapest insertion.
+  // pinNodes: graph node ids. Returns a plan-shaped result plus `visited` (pin node ids, in walking order).
+  function tour(g, pinNodes, opts) {
+    const maxM = opts.maxM;
+    const stops = [...new Set(pinNodes)].filter((n) => n !== g.home);
+    if (!stops.length) return null;
+    const lenCost = (id) => g.edges[id].m * (CLASS_COST[g.edges[id].cls] === 2.2 ? 1.3 : 1);
+    const pts = [g.home, ...stops];
+    const legs = new Map();                           // "a,b" → { m, path }
+    const leg = (a, b) => {
+      const k = a + "," + b;
+      if (!legs.has(k)) {
+        const path = shortest(g, a, b, lenCost);
+        legs.set(k, path ? { m: path.reduce((s, st) => s + g.edges[st.e].m, 0), path } : { m: Infinity, path: null });
+      }
+      return legs.get(k);
+    };
+    let order = [g.home, g.home];
+    let total = 0;
+    const left = new Set(stops);
+    for (;;) {
+      let best = null;
+      for (const s of left) {
+        for (let i = 0; i + 1 < order.length; i++) {
+          const add = leg(order[i], s).m + leg(s, order[i + 1]).m - leg(order[i], order[i + 1]).m;
+          if (!best || add < best.add) best = { s, i, add };
+        }
+      }
+      if (!best || total + best.add > maxM) break;
+      order.splice(best.i + 1, 0, best.s);
+      total += best.add;
+      left.delete(best.s);
+    }
+    if (order.length === 2) return null;
+    // Walk it with a mild penalty on re-used streets, so the way back differs from the way out where it can.
+    const used = new Set();
+    const cost = (id) => lenCost(id) * (used.has(id) && !g.edges[id].nearHome ? 3 : 1);
+    const steps = [];
+    for (let i = 0; i + 1 < order.length; i++) {
+      const path = shortest(g, order[i], order[i + 1], cost);
+      path.forEach((s) => used.add(s.e));
+      steps.push(...path);
+    }
+    const hist = history(opts.walks || []);
+    const now = opts.now ?? Date.now();
+    const s = scoreRoute(g, steps, (id) => freshness(hist, id, now));
+    return { ...finish(g, { steps, ...s }), visited: order.slice(1, -1), skipped: [...left] };
+  }
+
+  // Node nearest to a point (for pins).
+  function nodeNear(g, x, y) { return nearestNode(g, x, y, false); }
+
   // Stored walks name edges by stable key; the planner works with this graph's edge ids.
   function walksToIds(g, walks) {
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { buildGraph, walksToIds, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
+  const api = { buildGraph, walksToIds, tour, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
     edgesNear, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;

@@ -2,12 +2,13 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const S = { seed: null, g: null, walks: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null };
+const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0 };
 const DAY = 86400000;
-const BUILD = 3;   // kept equal to version.json by ship
+const BUILD = 4;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
+const uid = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 const km = (m) => (m / 1000).toFixed(2) + " km";
 const todayKey = () => new Date().toLocaleDateString("en-CA");
 function toLocal(lat, lon) {
@@ -21,6 +22,32 @@ function unbackedCount() {
 }
 async function saveMeta() { await Store.put("meta", S.meta); }
 async function saveWalks() { await Store.put("walks", S.walks); }
+async function savePins() { await Store.put("pins", S.pins); }
+const livePins = () => S.pins.filter((p) => !p.deleted);
+function pinLocal(p) { return toLocal(p.lat, p.lon); }
+function toLatLon(x, y) {
+  const [lat0, lon0] = S.seed.origin;
+  return [lat0 + y / 110540, lon0 + x / (111320 * Math.cos(lat0 * Math.PI / 180))];
+}
+async function addPin(x, y) {
+  const [lat, lon] = toLatLon(x, y);
+  const now = new Date().toISOString();
+  S.pins = Store.mergeWalks(S.pins, [{ id: uid("p"), date: now, savedAt: now, lat, lon }]);
+  await savePins();
+}
+async function removePin(pin) {
+  S.pins = Store.mergeWalks(S.pins, [{ ...pin, deleted: true, savedAt: new Date().toISOString() }]);
+  await savePins();
+}
+function pinAt(x, y, radiusM) {
+  let best = null, bd = radiusM;
+  for (const p of livePins()) {
+    const [px, py] = pinLocal(p);
+    const d = Math.hypot(px - x, py - y);
+    if (d <= bd) { bd = d; best = p; }
+  }
+  return best;
+}
 
 function heatMap() {
   const h = new Map();
@@ -52,15 +79,27 @@ function restorePlan() {
   return true;
 }
 
+// Lights tour through the pinned displays; each "Longer" tap allows 25% more distance.
+function makeTour(longer) {
+  S.tourCap = longer ? S.tourCap * 1.25 : S.seed.target_m * 1.1;
+  const nodes = livePins().map((p) => Planner.nodeNear(S.g, ...pinLocal(p)));
+  S.plan = Planner.tour(S.g, nodes, { maxM: S.tourCap, walks: Planner.walksToIds(S.g, liveWalks()) });
+  if (S.plan) S.meta.plan = { day: todayKey(), steps: S.plan.steps.map((s) => [S.g.edges[s.e].key, s.from, s.to]) };
+  saveMeta();
+}
+
 // ---------- rendering ----------
 function render() {
   const sheet = $("sheet");
   map.heat = heatMap();
   map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
+  if (S.mode === "pins") map.plan = null;
   map.highlight = S.mode === "edit" ? S.edit.edges : new Set();
   map.track = S.walk ? S.walk.track.map((p) => toLocal(p[1], p[2])) : [];
+  map.pins = S.g ? livePins().map(pinLocal) : [];
   $("legend").hidden = !S.g;
   $("lgPlan").textContent = S.mode === "edit" ? "to save" : "tonight";
+  $("lgPlan").parentElement.hidden = S.mode === "pins";
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
   if (S.mode === "start") {
@@ -71,15 +110,24 @@ function render() {
   } else if (S.mode === "plan") {
     const p = S.plan;
     const nudge = unbackedCount();
+    const nPins = livePins().length;
+    const isTour = p && p.visited;
     sheet.innerHTML = p ? `
-      <h2>Tonight: ${km(p.length)} · about ${p.minutes} min</h2>
-      <p>${km(p.newM)} of streets you haven't walked${p.houses ? `, about ${p.houses} houses` : ""}. ${p.turns.length} turns.</p>
+      <h2>${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${p.minutes} min</h2>
+      <p>${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} of streets you haven't walked${p.houses ? `, about ${p.houses} houses` : ""}. ${p.turns.length} turns.</p>
       <div class="row"><button id="startWalk">▶ Start walk</button><button id="walked" class="secondary">✔ We walked it</button></div>
-      <div class="row"><button id="another" class="secondary">↻ Another one</button><button id="showTurns" class="secondary">☰ Turns</button></div>
+      <div class="row">${isTour
+        ? `<button id="newStreets" class="secondary">↻ New streets instead</button>${p.skipped.length ? `<button id="longer" class="secondary">＋ Longer, more ★</button>` : ""}`
+        : `<button id="another" class="secondary">↻ Another one</button>${nPins ? `<button id="tour" class="secondary">★ Lights tour</button>` : ""}`}
+        <button id="showTurns" class="secondary">☰ Turns</button></div>
       <ol id="turnList" class="turns" hidden>${p.turns.map((t) => `<li>${t.text}</li>`).join("")}</ol>
       ${nudge ? `<p class="nudge">⚠ ${nudge} walk${nudge > 1 ? "s" : ""} not backed up yet. <button id="backup2" class="link">Back up now</button></p>` : ""}`
       : `<h2>No loop found</h2><p>Try again, or check the seed file.</p><button id="another">↻ Try again</button>`;
-    $("another").onclick = () => { makePlan(true); render(); map.fitPoints(planPoints()); };
+    if (!p) S.tourCap = 0;
+    if ($("another")) $("another").onclick = () => { makePlan(true); render(); map.fitPoints(planPoints()); };
+    if ($("tour")) $("tour").onclick = () => { makeTour(false); render(); map.fitPoints(planPoints()); if (!S.plan) toast("No pinned display is in reach"); };
+    if ($("newStreets")) $("newStreets").onclick = () => toPlan(true);
+    if ($("longer")) $("longer").onclick = () => { makeTour(true); render(); map.fitPoints(planPoints()); };
     if (p) {
       $("startWalk").onclick = () => startWalk(null);
       $("walked").onclick = () => startEdit(new Set(p.steps.map((s) => s.e)), null);
@@ -93,8 +141,15 @@ function render() {
         <p class="next" id="nextLine"></p>
         <p class="small" id="walkInfo"></p>
         <div class="row"><button id="finish">■ Finish walk</button><button id="recentre" class="secondary">◎ Centre</button>
-        <button id="cancelWalk" class="secondary">✖ Cancel</button></div>`;
+        <button id="cancelWalk" class="secondary">✖ Cancel</button></div>
+        <button id="pinHere" class="secondary wide">★ Pin a great display here</button>`;
       $("finish").onclick = finishWalk;
+      $("pinHere").onclick = async () => {
+        if (!map.pos) return toast("Waiting for GPS…");
+        await addPin(map.pos.x, map.pos.y);
+        toast("★ Display pinned");
+        map.pins = livePins().map(pinLocal); map.draw();
+      };
       $("recentre").onclick = () => { map.follow = true; centreOnMe(); };
       $("cancelWalk").onclick = () => { if (confirm("Stop without saving this walk?")) stopWalk(false); };
       sheet.dataset.mode = "walk";
@@ -114,6 +169,12 @@ function render() {
       <div class="row"><button id="saveWalk">✔ Save walk</button><button id="discard" class="secondary">✖ Don't save</button></div>`;
     $("saveWalk").onclick = saveEdit;
     $("discard").onclick = () => { if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; S.mode = "plan"; render(); } };
+  } else if (S.mode === "pins") {
+    const n = livePins().length;
+    sheet.innerHTML = `<h2>★ Display pins: ${n}</h2>
+      <p class="small">Tap the map to pin a great display. Tap a ★ to remove it.</p>
+      <div class="row"><button id="pinsDone">✔ Done</button></div>`;
+    $("pinsDone").onclick = () => toPlan(false);
   } else if (S.mode === "saved") {
     sheet.innerHTML = `<h2>✔ Walk saved</h2>
       <p>This phone holds the only copy. Send a backup to yourself now?</p>
@@ -213,7 +274,13 @@ function startEdit(edges, track) {
   render();
   map.fitPoints([...edges].flatMap((id) => { const xy = S.g.edges[id].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
 }
-function onMapTap(x, y) {
+async function onMapTap(x, y) {
+  if (S.mode === "pins") {
+    const hit = pinAt(x, y, 20 / map.view.scale);
+    if (hit) await removePin(hit); else await addPin(x, y);
+    render();
+    return;
+  }
   if (S.mode !== "edit") return;
   const ids = Planner.edgesNear(S.g, x, y, 18 / map.view.scale);
   if (!ids.length) return;
@@ -223,7 +290,7 @@ function onMapTap(x, y) {
 }
 async function saveEdit() {
   const now = new Date().toISOString();
-  const w = { id: `w-${Date.now().toString(36)}`, date: now, edges: [...S.edit.edges].map((id) => S.g.edges[id].key),
+  const w = { id: uid("w"), date: now, edges: [...S.edit.edges].map((id) => S.g.edges[id].key),
     source: S.edit.track ? "walk" : "plan", savedAt: now };
   if (S.edit.track && S.edit.track.length) w.track = S.edit.track;
   S.walks = Store.mergeWalks(S.walks, [w]);
@@ -238,7 +305,7 @@ async function saveEdit() {
 // ---------- files ----------
 async function backup() {
   const now = new Date().toISOString();
-  const data = Store.exportFile(S.walks, S.meta.pins, now);
+  const data = Store.exportFile(S.walks, S.pins, now);
   const file = new File([JSON.stringify(data)], `walks-backup-${todayKey()}.json`, { type: "application/json" });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Walks backup" });
@@ -267,7 +334,9 @@ async function importFile(file) {
   } else if (kind === "export") {
     const before = S.walks.length;
     S.walks = Store.mergeWalks(S.walks, obj.walks);
+    S.pins = Store.mergeWalks(S.pins, obj.pins || []);
     await saveWalks();
+    await savePins();
     render();
     toast(`✔ Backup merged: ${S.walks.length - before} new walk(s)`);
   } else toast("✖ Not a walks seed or backup file");
@@ -299,11 +368,13 @@ function openMenu() {
     <div class="col">
       <button id="mImport">⇩ Import seed or backup file</button>
       <button id="mBackup" class="secondary">⇪ Share a backup</button>
+      ${S.g ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
       <button id="mUndo" class="secondary">↶ Undo the last saved walk</button>
       <a class="btn secondary" href="check.html">Device check</a>
     </div>`;
   $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
   $("mBackup").onclick = () => { $("menu").close(); backup(); };
+  if ($("mPins")) $("mPins").onclick = () => { $("menu").close(); S.mode = "pins"; render(); };
   $("mUndo").onclick = async () => {
     const last = [...S.walks].reverse().find((w) => w.source !== "seed" && !w.deleted);
     if (!last || !confirm(`Remove the walk saved ${new Date(last.date).toLocaleString()}?`)) return;
@@ -372,6 +443,7 @@ async function main() {
   } else {
     S.seed = (await Store.get("seed")) || null;
     S.walks = (await Store.get("walks")) || [];
+    S.pins = (await Store.get("pins")) || [];
     S.meta = (await Store.get("meta")) || {};
   }
   load();
