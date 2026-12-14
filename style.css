@@ -74,5 +74,12 @@ button.link { background: none; color: #fff; text-decoration: underline; padding
 #updateToast button { flex: 1; margin: 0; }
 #updateToast button:not(.secondary) { background: #111; color: #fff; }
 #updateToast button.secondary { color: #111; border-color: #111; }
-dialog { background: #232836; color: #eee; border: 0; border-radius: 14px; width: min(92vw, 30rem); }
+dialog { background: #232836; color: #eee; border: 0; border-radius: 14px; width: min(92vw, 30rem); padding: 0; }
+/* The menu scrolls under a header that stays put, so Close is always in reach. */
+.menuHead { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between;
+  padding: .6rem .6rem .6rem 1rem; background: #232836; border-bottom: 1px solid rgba(238, 238, 238, .12); }
+.menuHead b { font-size: 1.05rem; }
+.menuHead button { margin: 0; padding: .45rem .8rem; min-height: 44px; }
+#menuBody { padding: .2rem 1rem 1rem; }
+.menuLabel { margin: .9rem 0 .3rem; font-size: .78rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; opacity: .65; }
 dialog::backdrop { background: rgba(0, 0, 0, .6); }

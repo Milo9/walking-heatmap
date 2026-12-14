@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const S = { seed: null, imagery: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
-const BUILD = 21;   // kept equal to version.json by ship
+const BUILD = 22;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -677,9 +677,9 @@ const photos = () => (S.imagery && S.seed && Imagery.sameOrigin(S.imagery, S.see
 const shownLayer = () => (S.meta.layer === "satellite" && !photos() ? "map" : S.meta.layer || "map");
 async function setLayer(l) {
   S.meta.layer = l;
-  await saveMeta();
+  $("menu").close();                 // straight back to the map to see it
   render();
-  openMenu();                        // redraw the menu so the tick moves
+  await saveMeta();
 }
 
 // ---------- menu ----------
@@ -702,33 +702,38 @@ function openMenu() {
     const c = (since) => Planner.coverage(S.g, walks, since);
     const all = c(0), week = c(now - 7 * DAY), season = c(now - 90 * DAY);
     const pct = (x) => Math.round(x.share * 100) + "%";
-    stats = `<p>Side streets walked: last 7 days ${pct(week)}, last 90 days ${pct(season)}, ever ${pct(all)} (${km(all.done)} of ${km(all.total)}).</p>`;
+    stats = `Side streets walked: last 7 days ${pct(week)}, last 90 days ${pct(season)}, ever ${pct(all)} (${km(all.done)} of ${km(all.total)}).<br>`;
   }
+  // Most used first: the layer switch, then screens; files, settings and rare items below; stats last.
   $("menuBody").innerHTML = `
-    ${stats}
-    <p>${n} walk${n === 1 ? "" : "s"} saved in the app.</p>
-    <p class="small">App build ${BUILD}</p>
-    <p class="small">Map layer:</p>
+    <p class="menuLabel">Map layer</p>
     <div class="swatches">${LAYERS.map(([k, name]) => `<button class="secondary" data-layer="${k}"${k === "satellite" && !photos()
       ? " disabled" : ""}>${k === shownLayer() ? "✔ " : ""}${name}</button>`).join("")}</div>
-    ${photos() ? "" : `<p class="small">Satellite needs a satellite photo file: import it below.</p>`}
+    ${photos() ? "" : `<p class="small">Satellite needs a satellite photo file: import it under Files.</p>`}
+    <div class="col">
+      ${S.g && !busy ? `<button id="mHeat" class="secondary">◐ Heatmap</button>` : ""}
+      ${S.g && !busy ? `<button id="mHistory" class="secondary">🗓 Past walks (${liveWalks().length})</button>` : ""}
+      ${S.g && !busy ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
+      ${S.mode === "plan" && S.plan ? `<button id="mSim" class="secondary">🧪 Simulate tonight's walk</button>` : ""}
+    </div>
+    <p class="menuLabel">Files</p>
+    <div class="col">
+      ${busy ? "" : `<button id="mImport">⇩ Import a seed, backup or satellite file</button>`}
+      <button id="mBackup" class="secondary">⇪ Share a backup</button>
+    </div>
+    <p class="menuLabel">Settings</p>
     <p class="small">Footprints colour:</p>
     <div class="swatches">${TRAIL_COLOURS.map(([name, c]) => `<button class="secondary" data-colour="${c}">
       <i style="background:${c}"></i>${c === trailColour() ? "✔ " : ""}${name}</button>`).join("")}
       <label class="btn secondary"><i style="background:${trailColour()}"></i>${TRAIL_COLOURS.some(([, c]) => c === trailColour()) ? "" : "✔ "}Other…
         <input type="color" id="mColour" value="${trailColour()}"></label></div>
     <div class="col">
-      ${busy ? "" : `<button id="mImport">⇩ Import a seed, backup or satellite file</button>`}
-      <button id="mBackup" class="secondary">⇪ Share a backup</button>
-      ${S.mode === "plan" && S.plan ? `<button id="mSim" class="secondary">🧪 Simulate tonight's walk</button>` : ""}
-      ${S.g && !busy ? `<button id="mHeat" class="secondary">◐ Heatmap</button>` : ""}
-      ${S.g && !busy ? `<button id="mHistory" class="secondary">🗓 Past walks (${liveWalks().length})</button>` : ""}
-      ${S.g && !busy ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
-      ${S.g && !busy ? `<button id="mHome" class="secondary">⌂ Move home</button>` : ""}
       <button id="mSound" class="secondary">${turnSound() ? "🔔 Sound before turns: on" : "🔕 Sound before turns: off"}</button>
+      ${S.g && !busy ? `<button id="mHome" class="secondary">⌂ Move home</button>` : ""}
       <button id="mUndo" class="secondary">↶ Undo the last saved walk</button>
       <a class="btn secondary" href="check.html">Device check</a>
-    </div>`;
+    </div>
+    <p class="small">${stats}${n} walk${n === 1 ? "" : "s"} saved in the app · build ${BUILD}</p>`;
   if ($("mImport")) $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
   if ($("mSim")) $("mSim").onclick = () => { $("menu").close(); startWalk(null, true); };
   if ($("mHeat")) $("mHeat").onclick = () => { $("menu").close(); S.mode = "heat"; render(); fitEdges([...map.heat.keys()]); };
@@ -750,7 +755,7 @@ function openMenu() {
     $("menu").close();
     render();
   };
-  $("menuBody").querySelectorAll("[data-layer]").forEach((b) => { b.onclick = () => setLayer(b.dataset.layer); });
+  $("menuBody").querySelectorAll("[data-layer]").forEach((b) => { b.onclick = () => setLayer(b.dataset.layer); });   // closes the menu
   $("menuBody").querySelectorAll("[data-colour]").forEach((b) => { b.onclick = () => setTrailColour(b.dataset.colour); });
   $("mColour").onchange = (e) => setTrailColour(e.target.value);
   if (!$("menu").open) $("menu").showModal();
@@ -864,6 +869,7 @@ async function main() {
   $("menuBtn").onclick = openMenu;
   $("legend").onclick = () => { S.meta.keyFolded = !S.meta.keyFolded; saveMeta(); $("legend").classList.toggle("folded", S.meta.keyFolded); };
   $("menuClose").onclick = () => $("menu").close();
+  $("menu").addEventListener("click", (e) => { if (e.target === $("menu")) $("menu").close(); });   // a tap outside closes
   $("fileIn").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importFile(f); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.mode === "walk") keepAwake(); });
   if ("serviceWorker" in navigator) {
