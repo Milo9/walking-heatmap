@@ -151,6 +151,15 @@
     return inter / (a.size + b.size - inter || 1);
   }
 
+  // Routing cost per edge: metres, weighted by street class, and cheaper the fresher the street.
+  function freshCost(g, fresh) {
+    return g.edges.map((e) => {
+      const f = fresh(e.id);
+      const pull = e.nearHome ? 1 : 1 - 0.45 * f * (e.houses > 0 || e.cls === "side" ? 1 : 0.5);
+      return e.m * (CLASS_COST[e.cls] || 1.2) * pull;
+    });
+  }
+
   // Plan a loop from home. opts: { target, tol, walks, now, seed, tries, avoid: [edgeSet] }
   function plan(g, opts) {
     const target = opts.target, tol = opts.tol ?? 0.1;
@@ -161,11 +170,7 @@
     const tries = opts.tries ?? 250;
     const avoid = opts.avoid || [];
     const [hx, hy] = g.nodes[g.home];
-    const baseCost = g.edges.map((e) => {
-      const f = fresh(e.id);
-      const pull = e.nearHome ? 1 : 1 - 0.45 * f * (e.houses > 0 || e.cls === "side" ? 1 : 0.5);
-      return e.m * (CLASS_COST[e.cls] || 1.2) * pull;
-    });
+    const baseCost = freshCost(g, fresh);
     let scale = 1;
     const candidates = [];
     for (let t = 0; t < tries; t++) {
@@ -388,16 +393,72 @@
     // Walk it with a mild penalty on re-used streets, so the way back differs from the way out where it can.
     const used = new Set();
     const cost = (id) => lenCost(id) * (used.has(id) && !g.edges[id].nearHome ? 3 : 1);
-    const steps = [];
+    let legsOut = [];
     for (let i = 0; i + 1 < order.length; i++) {
       const path = shortest(g, order[i], order[i + 1], cost);
       path.forEach((s) => used.add(s.e));
-      steps.push(...path);
+      legsOut.push(path);
     }
     const hist = history(opts.walks || []);
     const now = opts.now ?? Date.now();
-    const s = scoreRoute(g, steps, (id) => freshness(hist, id, now));
-    return { ...finish(g, { steps, ...s }), visited: order.slice(1, -1), skipped: [...left] };
+    const fresh = (id) => freshness(hist, id, now);
+    const score = (legs) => scoreRoute(g, legs.flat(), fresh);
+    // The stops were fitted by shortest legs: if avoiding re-used streets overshoots the cap, walk the shortest legs.
+    if (score(legsOut).length > maxM) legsOut = legsOut.map((_, i) => shortest(g, order[i], order[i + 1], lenCost));
+    // A short tour is padded towards padTo with a detour through new streets: up to three extra waypoints,
+    // each tried at random spots near the route, sized to the shortfall, and spliced into the leg where it costs least.
+    if (opts.padTo) {
+      const fc = freshCost(g, fresh), rand = rng(opts.seed ?? 1);
+      const lo = 0.9 * opts.padTo, hi = Math.max(1.1 * opts.padTo, lo);
+      for (let pass = 0; pass < 3 && score(legsOut).length < lo; pass++) {
+        const routeEdges = new Set(legsOut.flat().map((s) => s.e));
+        const have = score(legsOut).length;
+        let best = null;
+        for (let t = 0; t < 120; t++) {
+          const flat = legsOut.flat(), [cx, cy] = g.nodes[flat[Math.floor(rand() * flat.length)].to];
+          const r = ((opts.padTo - have) / 2.4) * (0.6 + 0.7 * rand()), th = rand() * 2 * Math.PI;
+          const w = nearestNode(g, cx + r * Math.sin(th), cy + r * Math.cos(th), true);
+          if (w < 0 || order.includes(w)) continue;
+          const [wx, wy] = g.nodes[w];
+          let i = 0, bd = Infinity;               // cheapest leg to break, by straight-line detour
+          for (let k = 0; k + 1 < order.length; k++) {
+            const [ax, ay] = g.nodes[order[k]], [bx, by] = g.nodes[order[k + 1]];
+            const d = Math.hypot(wx - ax, wy - ay) + Math.hypot(wx - bx, wy - by) - Math.hypot(bx - ax, by - ay);
+            if (d < bd) { bd = d; i = k; }
+          }
+          if (have + bd > hi) continue;
+          const taken = new Set(routeEdges);
+          const c = (id) => fc[id] * (taken.has(id) && !g.edges[id].nearHome ? 6 : 1);
+          const l1 = shortest(g, order[i], w, c);
+          if (!l1) continue;
+          l1.forEach((s) => taken.add(s.e));
+          const l2 = shortest(g, w, order[i + 1], c);
+          if (!l2) continue;
+          const legs = [...legsOut.slice(0, i), l1, l2, ...legsOut.slice(i + 1)];
+          const sc = score(legs);
+          if (sc.length > hi) continue;
+          const fits = sc.length >= lo;
+          if (!best || fits > best.fits || (fits === best.fits && (fits ? sc.score > best.sc.score : sc.length > best.sc.length))) {
+            best = { legs, sc, fits, i, w };
+          }
+        }
+        if (!best) break;
+        legsOut = best.legs;
+        order.splice(best.i + 1, 0, best.w);
+      }
+    }
+    const steps = legsOut.flat();
+    const stopSet = new Set(stops);
+    return { ...finish(g, { steps, ...score(legsOut) }), visited: order.filter((n) => stopSet.has(n)), skipped: [...left] };
+  }
+
+  // Which pins a saved route passes, in walking order, and which it misses (to restore a tour after a reopen).
+  function tourPins(g, steps, pinNodes) {
+    const stops = [...new Set(pinNodes)].filter((n) => n !== g.home);
+    const pos = new Map();
+    steps.forEach((s, i) => { if (!pos.has(s.to)) pos.set(s.to, i); });
+    const visited = stops.filter((n) => pos.has(n)).sort((a, b) => pos.get(a) - pos.get(b));
+    return { visited, skipped: stops.filter((n) => !pos.has(n)) };
   }
 
   // Node nearest to a point (for pins).
@@ -408,7 +469,7 @@
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { buildGraph, setHome, walksToIds, tour, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
+  const api = { buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
     edgesNear, matchTrack, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;

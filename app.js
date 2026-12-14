@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0 };
 const DAY = 86400000;
-const BUILD = 9;   // kept equal to version.json by ship
+const BUILD = 10;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -76,15 +76,20 @@ function restorePlan() {
   const hist = Planner.history(walks);
   const s = Planner.scoreRoute(S.g, steps, (id) => Planner.freshness(hist, id, Date.now()));
   S.plan = { steps, ...s, minutes: Math.round(s.length / Planner.PACE_MPS / 60), turns: Planner.turns(S.g, steps) };
+  if (p.tour) {                      // a lights tour: which pins it passes follows today's pins
+    S.tourCap = p.tour.cap;
+    Object.assign(S.plan, Planner.tourPins(S.g, steps, pinNodes()));
+  }
   return true;
 }
+const pinNodes = () => livePins().map((p) => Planner.nodeNear(S.g, ...pinLocal(p)));
 
-// Lights tour through the pinned displays; each "Longer" tap allows 25% more distance.
+// Lights tour through the pinned displays, padded with new streets when short; each "Longer" tap allows 25% more distance.
 function makeTour(longer) {
   S.tourCap = longer ? S.tourCap * 1.25 : S.seed.target_m * 1.1;
-  const nodes = livePins().map((p) => Planner.nodeNear(S.g, ...pinLocal(p)));
-  S.plan = Planner.tour(S.g, nodes, { maxM: S.tourCap, walks: Planner.walksToIds(S.g, liveWalks()) });
-  if (S.plan) S.meta.plan = { day: todayKey(), steps: S.plan.steps.map((s) => [S.g.edges[s.e].key, s.from, s.to]) };
+  S.plan = Planner.tour(S.g, pinNodes(), { maxM: S.tourCap, padTo: S.seed.target_m, seed: Date.now() & 0xffff,
+    walks: Planner.walksToIds(S.g, liveWalks()) });
+  if (S.plan) S.meta.plan = { day: todayKey(), steps: S.plan.steps.map((s) => [S.g.edges[s.e].key, s.from, s.to]), tour: { cap: S.tourCap } };
   saveMeta();
 }
 
@@ -507,6 +512,10 @@ async function main() {
     S.seed = demoSeed();
     S.walks = Store.seedWalks(S.seed);
     S.meta = {};
+    S.pins = [114, 143].map((n, i) => {      // two invented displays near the demo home
+      const [lat, lon] = toLatLon(...S.seed.nodes[n]);
+      return { id: `demo-${i}`, date: "", savedAt: "", lat, lon };
+    });
     const put = Store.put;
     Store.put = async () => {};        // demo: never save
     void put;
