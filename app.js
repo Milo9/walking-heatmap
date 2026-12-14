@@ -3,9 +3,9 @@
 
 const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
-  hist: { sel: null, limit: 40 }, heatRange: "90" };
+  hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
-const BUILD = 15;   // kept equal to version.json by ship
+const BUILD = 16;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -101,7 +101,7 @@ function makeTour(longer) {
 // ---------- rendering ----------
 function render() {
   const sheet = $("sheet");
-  map.heat = heatMap(S.mode === "heat" ? heatSince() : 0);
+  map.heat = heatMap(heatSince());     // the range picked in Heatmap applies on every screen
   map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
   map.done = S.mode === "walk" && S.walk ? { step: S.walk.progress, at: S.walk.at || null } : null;
   if (S.mode === "pins" || S.mode === "home") map.plan = null;
@@ -113,6 +113,7 @@ function render() {
   map.pins = S.g ? livePins().map(pinLocal) : [];
   $("legend").hidden = !S.g;
   $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : "tonight";
+  $("lgHeat").textContent = `walked (brighter = more)${heatRange() === "all" ? "" : `, last ${heatRange()} days`}`;
   $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "heat" || (S.mode === "history" && !picked);
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
@@ -227,13 +228,13 @@ function render() {
     const walks = Planner.walksToIds(S.g, liveWalks());
     const n = walks.filter((w) => Date.parse(w.date) >= since).length;
     const c = Planner.coverage(S.g, walks, since);
-    const pick = (key, label) => `<button id="heat-${key}" class="${S.heatRange === key ? "" : "secondary"}">${S.heatRange === key ? "✔ " : ""}${label}</button>`;
+    const pick = (key, label) => `<button id="heat-${key}" class="${heatRange() === key ? "" : "secondary"}">${heatRange() === key ? "✔ " : ""}${label}</button>`;
     sheet.innerHTML = `<h2>◐ Heatmap</h2>
       <div class="row">${pick("7", "7 days")}${pick("90", "90 days")}${pick("all", "All")}</div>
       <p>${n} walk${n === 1 ? "" : "s"}. Side streets walked: ${Math.round(c.share * 100)}% (${km(c.done)} of ${km(c.total)}).</p>
-      <p class="small">Brighter and thicker = walked more often.</p>
+      <p class="small">Brighter and thicker = walked more often. Tonight's map shows the same range; plans still use every walk.</p>
       <div class="row"><button id="heatDone" class="secondary">✔ Done</button></div>`;
-    for (const key of ["7", "90", "all"]) $(`heat-${key}`).onclick = () => { S.heatRange = key; render(); };
+    for (const key of ["7", "90", "all"]) $(`heat-${key}`).onclick = () => { S.meta.heatRange = key; saveMeta(); render(); };
     $("heatDone").onclick = () => toPlan(false);
   } else if (S.mode === "saved") {
     sheet.innerHTML = `<h2>✔ Walk saved</h2>
@@ -246,8 +247,10 @@ function render() {
   maybeShowUpdate();
 }
 
+// Which walks the heatmap shows ("7", "90" or "all" days), saved; all walks until one is picked.
+const heatRange = () => S.meta.heatRange || "all";
 function heatSince() {
-  return S.heatRange === "all" ? 0 : Date.now() - Number(S.heatRange) * DAY;
+  return heatRange() === "all" ? 0 : Date.now() - Number(heatRange()) * DAY;
 }
 
 // Saved walks, newest first, each with its stats ({ w, st }); w.edges are this graph's edge ids.
@@ -625,7 +628,7 @@ function load() {
   if (!S.seed) { S.mode = "start"; render(); return; }
   S.g = Planner.buildGraph(S.seed);
   if (S.meta.home) Planner.setHome(S.g, Planner.nodeNear(S.g, ...toLocal(S.meta.home.lat, S.meta.home.lon)));
-  map.setGraph(S.g);
+  map.setGraph(S.g, S.seed.base);
   S.mode = "plan";
   if (!restorePlan()) makePlan(false);
   render();
@@ -656,7 +659,34 @@ function demoSeed() {
   for (let r = 7; r < 9; r++) loop.push(keys.indexOf(`${id(r, 7)}-${id(r + 1, 7)}`), keys.indexOf(`${id(r, 10)}-${id(r + 1, 10)}`));
   const walks = Array.from({ length: 12 }, (_, i) => ({ d: `2026-11-${String(i + 1).padStart(2, "0")}`, e: loop }));
   return { v: 1, kind: "walks-seed", origin: [0.05, 0.05], radius_m: 900, target_m: 2400, home: id(7, 7),
-    nodes, names, edges, keys, walks };
+    nodes, names, edges, keys, walks, base: demoBase(block) };
+}
+
+// Invented background for the demo grid: houses round each block, a park with a pond, a wood, a school,
+// a stream and a railway. Same packed form as a real seed (decimetre ints, first point then deltas).
+function demoBase(block) {
+  const enc = (pts) => pts.flatMap(([x, y], i) => i ? [Math.round((x - pts[i - 1][0]) * 10), Math.round((y - pts[i - 1][1]) * 10)]
+    : [Math.round(x * 10), Math.round(y * 10)]);
+  const rect = (x0, y0, x1, y1) => enc([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+  const X = (c) => (c - 7) * block, Y = (r) => (r - 7) * block;
+  const special = { "9,3": 4, "9,4": 4, "10,3": 4, "10,4": 4, "5,9": 1, "11,1": 6, "11,2": 6, "12,1": 6, "12,2": 6 };
+  const buildings = [], areas = [];
+  for (let r = 0; r < 14; r++) for (let c = 0; c < 14; c++) {
+    const x0 = X(c) + 22, x1 = X(c + 1) - 8, y0 = Y(r) + 9, y1 = Y(r + 1) - 9;
+    if (special[`${r},${c}`] !== undefined) continue;
+    for (let k = 0; k < 4; k++) {
+      const hx = x0 + 4 + k * 20 + (k % 2) * 2;
+      buildings.push(rect(hx, y0, hx + 13, y0 + 11 + (k % 3)), rect(hx, y1 - 12 - (k % 2), hx + 13, y1));
+    }
+  }
+  areas.push([1, rect(X(9) + 10, Y(5) + 10, X(10) - 10, Y(6) - 10)]);                       // school
+  areas.push([4, rect(X(3) + 6, Y(9) + 6, X(5) + 6, Y(11) - 6)]);                           // park
+  areas.push([6, enc([[X(1) + 6, Y(11) + 6], [X(3) - 6, Y(11) + 6], [X(3) - 6, Y(13) - 6], [X(2), Y(13) - 30], [X(1) + 6, Y(13) - 6]])]);
+  areas.push([7, enc([[X(3) + 20, Y(10) - 25], [X(3) + 60, Y(10) - 38], [X(3) + 85, Y(10) - 5], [X(3) + 55, Y(10) + 28], [X(3) + 22, Y(10) + 12]])]);
+  const lines = [[0, enc([[X(0) - 50, Y(12) + 40], [X(1), Y(11) - 30], [X(3) - 40, Y(10)], [X(3) + 22, Y(10) - 5]])],
+    [2, enc([[X(0) - 60, Y(14) + 30], [X(14) + 60, Y(14) + 30]])]];
+  return { areas, area_kinds: ["commercial", "school", "parking", "cemetery", "green", "sport", "wood", "water"],
+    lines, line_kinds: ["stream", "river", "rail"], buildings };
 }
 
 async function main() {

@@ -1,8 +1,38 @@
 // Canvas map drawn from the street graph (no tiles, works offline). Pan with one finger, pinch to zoom.
 // Never colour alone: walked = brighter and thicker with use, tonight = white casing with dark dashes,
 // not walked = thin grey; paths are dashed thin lines. Mid-walk, tonight's walked part is a thin faint line.
+// Under the streets, a quiet background from the seed (buildings, parks, water) and street names on top.
 (function (root) {
   "use strict";
+
+  const BG = "#14171e";
+  const BUILDINGS_FROM = 0.2;   // px per metre: below this a house is under ~2 px and buildings are skipped
+  // Background look. Kinds differ by brightness, outline and texture (dots = park, hatching = wood, waves = water,
+  // crosses = cemetery), never by hue alone; all stay darker than the thin grey "not yet" streets.
+  const STYLE = {
+    building: { fill: "#272c37", stroke: "#323845" },
+    area: { commercial: { fill: "#1b1e26" }, school: { fill: "#1d2029", stroke: "#2a2e38" }, parking: { fill: "#1b1e26" },
+      cemetery: { fill: "#1c221f", pattern: "cross" }, green: { fill: "#1c2a20", pattern: "dots" },
+      sport: { fill: "#1f2c22", stroke: "#2c3a30", pattern: "dots" }, wood: { fill: "#1a2a1e", pattern: "hatch" },
+      water: { fill: "#1a2c44", stroke: "#3d6590", pattern: "waves" } },
+    line: { stream: ["#3d6590", 1.8, []], river: ["#3d6590", 3.5, []], rail: ["#454b57", 1.8, [6, 4]] },
+    label: { colour: "#b3bbc9", size: 12 },
+  };
+
+  function pattern(ctx, kind, fill) {     // small repeating tiles so parks, woods and water differ by texture
+    const t = document.createElement("canvas"); t.width = t.height = 12;
+    const c = t.getContext("2d");
+    c.fillStyle = fill; c.fillRect(0, 0, 12, 12);
+    c.strokeStyle = c.fillStyle = "rgba(160, 190, 170, 0.22)"; c.lineWidth = 1;
+    if (kind === "dots") { c.beginPath(); c.arc(3, 3, 1, 0, 7); c.arc(9, 9, 1, 0, 7); c.fill(); }
+    if (kind === "hatch") { c.beginPath(); c.moveTo(0, 12); c.lineTo(12, 0); c.stroke(); }
+    if (kind === "cross") { c.beginPath(); c.moveTo(6, 3); c.lineTo(6, 9); c.moveTo(3, 5); c.lineTo(9, 5); c.stroke(); }
+    if (kind === "waves") {
+      c.strokeStyle = "rgba(120, 160, 210, 0.25)";
+      c.beginPath(); c.moveTo(0, 6); c.quadraticCurveTo(3, 3, 6, 6); c.quadraticCurveTo(9, 9, 12, 6); c.stroke();
+    }
+    return ctx.createPattern(t, "repeat");
+  }
 
   class MapView {
     constructor(canvas, onTap) {
@@ -21,11 +51,27 @@
       this.view = { cx: 0, cy: 0, scale: 0.3 };
       this.follow = false;
       this.pointers = new Map();
+      this.base = null;               // decoded background map, or null
+      this.runs = [];                 // street-name runs for labels
+      this.style = STYLE;
+      this._patterns = new Map();
+      this._frame = 0;
       this._bind();
       new ResizeObserver(() => this.resize()).observe(canvas);
     }
 
-    setGraph(g) { this.g = g; this.fitRadius(1400); }
+    setGraph(g, base) {
+      this.g = g;
+      this.base = Basemap.decode(base);
+      this.runs = Basemap.labelRuns(g);
+      this.fitRadius(1400);
+    }
+
+    // Coalesce redraws from pointer moves to one per frame.
+    requestDraw() {
+      if (this._frame) return;
+      this._frame = requestAnimationFrame(() => { this._frame = 0; this.draw(); });
+    }
 
     fitRadius(r, cx = 0, cy = 0) {
       const w = this.c.clientWidth || 1, h = this.c.clientHeight || 1;
@@ -72,11 +118,12 @@
       const ctx = this.ctx, g = this.g;
       const dpr = window.devicePixelRatio || 1;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = "#14171e";
+      ctx.fillStyle = BG;
       ctx.fillRect(0, 0, this.c.clientWidth, this.c.clientHeight);
       if (!g) return;
       ctx.lineCap = "round"; ctx.lineJoin = "round";
       const zoom = Math.max(0.6, Math.min(2, this.view.scale / 0.35));
+      if (this.base) this._drawBase();
 
       for (const e of g.edges) {          // streets not walked: thin grey; paths dashed
         if (this.heat.has(e.id)) continue;
@@ -97,6 +144,7 @@
         ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 6 * zoom;
         this._path(g.edges[id].xy); ctx.stroke();
       }
+      this._drawLabels();
       if (this.plan) {                     // tonight: white casing, dark dashes inside
         // While walking, the part already walked dims to a thin faint line and passed turns go.
         const k = this.done ? this.done.step : -1, behind = [], ahead = [];
@@ -141,6 +189,93 @@
       }
     }
 
+    _visible() {                           // the world box on screen, with a margin
+      const [x0, y1] = this.toWorld(-20, -20), [x1, y0] = this.toWorld(this.c.clientWidth + 20, this.c.clientHeight + 20);
+      return (b) => b[2] >= x0 && b[0] <= x1 && b[3] >= y0 && b[1] <= y1;
+    }
+
+    _ringPath(xy, close) {                 // adds to the current path
+      const ctx = this.ctx, { cx, cy, scale } = this.view, w2 = this.c.clientWidth / 2, h2 = this.c.clientHeight / 2;
+      for (let i = 0; i < xy.length; i += 2) {
+        const sx = (xy[i] - cx) * scale + w2, sy = h2 - (xy[i + 1] - cy) * scale;
+        if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+      }
+      if (close) ctx.closePath();
+    }
+
+    _fill(st, kind) {
+      const ctx = this.ctx;
+      if (st.pattern) {
+        const k = kind + st.pattern;
+        if (!this._patterns.has(k)) this._patterns.set(k, pattern(ctx, st.pattern, st.fill));
+        ctx.fillStyle = this._patterns.get(k);
+      } else ctx.fillStyle = st.fill;
+      ctx.fill("evenodd");
+      if (st.stroke) { ctx.strokeStyle = st.stroke; ctx.lineWidth = 1; ctx.stroke(); }
+    }
+
+    _drawBase() {
+      const ctx = this.ctx, b = this.base, S = this.style, vis = this._visible();
+      let kind = null;
+      for (const a of b.areas) {           // one path per run of the same kind (areas come sorted by kind)
+        if (!vis(a.box)) continue;
+        if (a.kind !== kind) { if (kind) this._fill(S.area[kind], kind); kind = a.kind; ctx.beginPath(); }
+        for (const r of a.rings) this._ringPath(r, true);
+      }
+      if (kind) this._fill(S.area[kind], kind);
+      for (const l of b.lines) {
+        if (!vis(l.box)) continue;
+        const [colour, width, dash] = S.line[l.kind];
+        ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.setLineDash(dash);
+        ctx.beginPath(); this._ringPath(l.xy, false); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      if (this.view.scale >= BUILDINGS_FROM) {   // buildings, filled in batches (one huge path rasterises slowly)
+        ctx.fillStyle = S.building.fill; ctx.strokeStyle = S.building.stroke || ""; ctx.lineWidth = 1;
+        const edge = S.building.stroke && this.view.scale >= 0.5;
+        let n = 0;
+        ctx.beginPath();
+        for (const r of b.buildings) {
+          if (!vis(r.box)) continue;
+          this._ringPath(r.xy, true);
+          if (++n % 200 === 0) { ctx.fill(); if (edge) ctx.stroke(); ctx.beginPath(); }
+        }
+        ctx.fill(); if (edge) ctx.stroke();
+      }
+    }
+
+    // Street names along the straightest stretch that fits; tonight's streets first, then main roads.
+    // Labels never overlap one another; they sit under tonight's line and the turn numbers.
+    _drawLabels() {
+      if (this.view.scale < 0.25 || !this.runs.length) return;
+      const ctx = this.ctx, L = this.style.label, scale = this.view.scale;
+      const onPlan = new Set(this.plan ? this.plan.steps.map((s) => s.e) : []);
+      const rank = (r) => (r.edges.some((id) => onPlan.has(id)) ? 0 : r.cls === "main" ? 1 : 2);
+      const runs = [...this.runs].sort((p, q) => rank(p) - rank(q));
+      ctx.font = `600 ${L.size}px system-ui, sans-serif`;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      const placed = [], W = this.c.clientWidth, H = this.c.clientHeight;
+      const [x0, y1] = this.toWorld(8, 8), [x1, y0] = this.toWorld(W - 8, H - 8), view = [x0, y0, x1, y1];
+      for (const r of runs) {
+        const w = ctx.measureText(r.name).width;
+        for (const whole of r.segs) {
+          const seg = Basemap.clipSeg(whole, view);      // centre the label on the part on screen
+          const spot = seg && Basemap.labelSpot(seg, w, scale);
+          if (!spot) continue;
+          const [sx, sy] = this.toScreen(spot.x, spot.y);
+          const c = Math.abs(Math.cos(spot.ang)), s = Math.abs(Math.sin(spot.ang)), h = L.size + 4;
+          const box = [sx - (w * c + h * s) / 2, sy - (w * s + h * c) / 2, sx + (w * c + h * s) / 2, sy + (w * s + h * c) / 2];
+          if (placed.some((p) => box[0] < p[2] && box[2] > p[0] && box[1] < p[3] && box[3] > p[1])) continue;
+          placed.push(box);
+          ctx.save(); ctx.translate(sx, sy); ctx.rotate(-spot.ang);
+          ctx.lineWidth = 3.5; ctx.strokeStyle = BG; ctx.strokeText(r.name, 0, 0.5);
+          ctx.fillStyle = L.colour; ctx.fillText(r.name, 0, 0.5);
+          ctx.restore();
+          break;
+        }
+      }
+    }
+
     _star(cx, cy) {
       const ctx = this.ctx, R = 11, r = 4.8;
       ctx.beginPath();
@@ -177,13 +312,13 @@
           this.view.scale = Math.max(0.05, Math.min(6, pinch.scale * d / pinch.d));
           const [mx, my] = this.toWorld((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
           this.view.cx += pinch.mid[0] - mx; this.view.cy += pinch.mid[1] - my;
-          moved = true; this.follow = false; this.draw();
+          moved = true; this.follow = false; this.requestDraw();
         } else if (start && this.pointers.size === 1) {
           const dx = e.offsetX - start.x, dy = e.offsetY - start.y;
           if (Math.hypot(dx, dy) > 6) moved = true;
           if (moved) {
             this.view.cx = start.cx - dx / this.view.scale; this.view.cy = start.cy + dy / this.view.scale;
-            this.follow = false; this.draw();
+            this.follow = false; this.requestDraw();
           }
         }
       });
@@ -201,7 +336,7 @@
         this.view.scale = Math.max(0.05, Math.min(6, this.view.scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
         const after = this.toWorld(e.offsetX, e.offsetY);
         this.view.cx += before[0] - after[0]; this.view.cy += before[1] - after[1];
-        this.draw();
+        this.requestDraw();
       }, { passive: false });
     }
   }
