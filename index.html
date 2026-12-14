@@ -2,24 +2,33 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#181c24">
   <title>Walking Heatmap</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
-  <h1>Walking Heatmap</h1>
-  <p>A new walking loop every evening. Coming soon.</p>
-  <div class="card">
-    <h2>Device check</h2>
-    <p>Tests GPS, saving, file import and sharing on this phone.</p>
-    <a class="btn" href="check.html">Open the device check</a>
+<body class="app">
+  <header id="top"><span class="title">Walking Heatmap</span><button id="menuBtn" class="secondary small-btn">☰ Menu</button></header>
+  <canvas id="map"></canvas>
+  <div id="legend" hidden>
+    <span><i class="lg lg-plan"></i><span id="lgPlan">tonight</span></span>
+    <span><i class="lg lg-heat"></i>walked (brighter = more)</span>
+    <span><i class="lg lg-new"></i>not yet</span>
   </div>
-  <script>
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
-  </script>
+  <section id="sheet"></section>
+  <div id="toast" hidden></div>
+  <dialog id="menu">
+    <div id="menuBody"></div>
+    <button id="menuClose" class="secondary">Close</button>
+  </dialog>
+  <input type="file" id="fileIn" accept=".json,application/json" hidden>
+  <script src="planner.js"></script>
+  <script src="store.js"></script>
+  <script src="map.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

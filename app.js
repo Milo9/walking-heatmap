@@ -1,0 +1,370 @@
+// Walking Heatmap app: plan tonight's loop, walk it, save it, back it up.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const S = { seed: null, g: null, walks: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null };
+const DAY = 86400000;
+let map;
+
+// ---------- helpers ----------
+const km = (m) => (m / 1000).toFixed(2) + " km";
+const todayKey = () => new Date().toLocaleDateString("en-CA");
+function toLocal(lat, lon) {
+  const [lat0, lon0] = S.seed.origin;
+  return [(lon - lon0) * 111320 * Math.cos(lat0 * Math.PI / 180), (lat - lat0) * 110540];
+}
+const liveWalks = () => S.walks.filter((w) => !w.deleted);
+function unbackedCount() {
+  const since = S.meta.lastBackupAt || "";
+  return S.walks.filter((w) => w.source !== "seed" && (w.savedAt || "") > since).length;
+}
+async function saveMeta() { await Store.put("meta", S.meta); }
+async function saveWalks() { await Store.put("walks", S.walks); }
+
+function heatMap() {
+  const h = new Map();
+  for (const w of Planner.walksToIds(S.g, liveWalks())) for (const id of w.edges) h.set(id, (h.get(id) || 0) + 1);
+  return h;
+}
+
+// ---------- planning ----------
+function makePlan(another) {
+  if (another && S.plan) S.avoid.push(S.plan.edgeSet);
+  const walks = Planner.walksToIds(S.g, liveWalks());
+  const seed = (Date.now() & 0xffff) + S.avoid.length * 7919;
+  S.plan = Planner.plan(S.g, { target: S.seed.target_m, walks, seed, avoid: S.avoid });
+  if (S.plan) {
+    S.meta.plan = { day: todayKey(), steps: S.plan.steps.map((s) => [S.g.edges[s.e].key, s.from, s.to]) };
+    saveMeta();
+  }
+}
+
+function restorePlan() {
+  const p = S.meta.plan;
+  if (!p || p.day !== todayKey()) return false;
+  const steps = p.steps.map(([k, from, to]) => ({ e: S.g.keyIndex.get(k), from, to }));
+  if (steps.some((s) => s.e === undefined)) return false;
+  const walks = Planner.walksToIds(S.g, liveWalks());
+  const hist = Planner.history(walks);
+  const s = Planner.scoreRoute(S.g, steps, (id) => Planner.freshness(hist, id, Date.now()));
+  S.plan = { steps, ...s, minutes: Math.round(s.length / Planner.PACE_MPS / 60), turns: Planner.turns(S.g, steps) };
+  return true;
+}
+
+// ---------- rendering ----------
+function render() {
+  const sheet = $("sheet");
+  map.heat = heatMap();
+  map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
+  map.highlight = S.mode === "edit" ? S.edit.edges : new Set();
+  map.track = S.walk ? S.walk.track.map((p) => toLocal(p[1], p[2])) : [];
+  $("legend").hidden = !S.g;
+  $("lgPlan").textContent = S.mode === "edit" ? "to save" : "tonight";
+
+  if (S.mode === "start") {
+    sheet.innerHTML = `<h2>Welcome</h2>
+      <p>Import your seed file (made on the computer) to start. It stays on this phone.</p>
+      <button id="imp1">Import file</button>`;
+    $("imp1").onclick = () => $("fileIn").click();
+  } else if (S.mode === "plan") {
+    const p = S.plan;
+    const nudge = unbackedCount();
+    sheet.innerHTML = p ? `
+      <h2>Tonight: ${km(p.length)} · about ${p.minutes} min</h2>
+      <p>${km(p.newM)} of streets you haven't walked${p.houses ? `, about ${p.houses} houses` : ""}. ${p.turns.length} turns.</p>
+      <div class="row"><button id="startWalk">▶ Start walk</button><button id="walked" class="secondary">✔ We walked it</button></div>
+      <div class="row"><button id="another" class="secondary">↻ Another one</button><button id="showTurns" class="secondary">☰ Turns</button></div>
+      <ol id="turnList" class="turns" hidden>${p.turns.map((t) => `<li>${t.text}</li>`).join("")}</ol>
+      ${nudge ? `<p class="nudge">⚠ ${nudge} walk${nudge > 1 ? "s" : ""} not backed up yet. <button id="backup2" class="link">Back up now</button></p>` : ""}`
+      : `<h2>No loop found</h2><p>Try again, or check the seed file.</p><button id="another">↻ Try again</button>`;
+    $("another").onclick = () => { makePlan(true); render(); map.fitPoints(planPoints()); };
+    if (p) {
+      $("startWalk").onclick = startWalk;
+      $("walked").onclick = () => startEdit(new Set(p.steps.map((s) => s.e)), null);
+      $("showTurns").onclick = () => { $("turnList").hidden = !$("turnList").hidden; };
+      if ($("backup2")) $("backup2").onclick = backup;
+    }
+  } else if (S.mode === "walk") {
+    const w = S.walk;
+    const next = nextTurn();
+    const mins = Math.floor((Date.now() - w.started) / 60000);
+    sheet.innerHTML = `
+      <p class="next">${next ? `<b>${next.n}</b> ${next.text}${next.dist != null ? ` · ${Math.round(next.dist / 10) * 10} m` : ""}` : "Last stretch: head home"}</p>
+      <p class="small">${mins} min walking · GPS ${w.status}</p>
+      <div class="row"><button id="finish">■ Finish walk</button><button id="recentre" class="secondary">◎ Centre</button>
+      <button id="cancelWalk" class="secondary">✖ Cancel</button></div>`;
+    $("finish").onclick = finishWalk;
+    $("recentre").onclick = () => { map.follow = true; centreOnMe(); };
+    $("cancelWalk").onclick = () => { if (confirm("Stop without saving this walk?")) stopWalk(false); };
+  } else if (S.mode === "edit") {
+    const e = S.edit;
+    const m = [...e.edges].reduce((sum, id) => sum + S.g.edges[id].m, 0);
+    sheet.innerHTML = `
+      <h2>Check the route: ${km(m)}</h2>
+      <p class="small">White = will be saved as walked. Tap a street to add or remove it.</p>
+      <div class="row"><button id="saveWalk">✔ Save walk</button><button id="discard" class="secondary">✖ Don't save</button></div>`;
+    $("saveWalk").onclick = saveEdit;
+    $("discard").onclick = () => { if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; S.mode = "plan"; render(); } };
+  } else if (S.mode === "saved") {
+    sheet.innerHTML = `<h2>✔ Walk saved</h2>
+      <p>This phone holds the only copy. Send a backup to yourself now?</p>
+      <div class="row"><button id="backup1">⇪ Share backup</button><button id="later" class="secondary">Later</button></div>`;
+    $("backup1").onclick = async () => { await backup(); toPlan(true); };
+    $("later").onclick = () => toPlan(true);
+  }
+  map.draw();
+}
+
+function planPoints() {
+  if (!S.plan) return [];
+  return S.plan.steps.flatMap((s) => Planner.stepPoints(S.g, s));
+}
+
+function toPlan(fresh) {
+  S.mode = "plan";
+  if (fresh) { S.avoid = []; makePlan(false); }
+  render();
+  map.fitPoints(planPoints());
+}
+
+// ---------- walking ----------
+let watchId = null, wake = null, tick = null;
+async function keepAwake() {
+  try { if ("wakeLock" in navigator) wake = await navigator.wakeLock.request("screen"); } catch { wake = null; }
+}
+function startWalk() {
+  S.walk = { started: Date.now(), track: [], status: "starting…", progress: 0 };
+  S.meta.walk = { day: todayKey(), started: S.walk.started, track: [] };
+  S.mode = "walk";
+  map.follow = true;
+  keepAwake();
+  if (navigator.geolocation) {
+    watchId = navigator.geolocation.watchPosition(onFix, (e) => { S.walk.status = "unavailable (" + (e.message || e.code) + ")"; render(); },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+  } else S.walk.status = "not available";
+  tick = setInterval(render, 15000);
+  saveMeta();
+  render();
+}
+function onFix(p) {
+  const w = S.walk;
+  if (!w) return;
+  w.track.push([p.timestamp || Date.now(), p.coords.latitude, p.coords.longitude, Math.round(p.coords.accuracy)]);
+  const [x, y] = toLocal(p.coords.latitude, p.coords.longitude);
+  map.pos = { x, y, acc: p.coords.accuracy };
+  w.status = `±${Math.round(p.coords.accuracy)} m`;
+  if (w.track.length % 10 === 0) { S.meta.walk.track = w.track; saveMeta(); }
+  if (map.follow) centreOnMe();
+  render();
+}
+function centreOnMe() {
+  if (!map.pos) return;
+  map.view.cx = map.pos.x; map.view.cy = map.pos.y;
+  map.view.scale = Math.max(map.view.scale, 0.6);
+  map.draw();
+}
+// The next numbered turn ahead of the walker, with straight-line distance.
+function nextTurn() {
+  const p = S.plan;
+  if (!p || !p.turns.length) return null;
+  if (!map.pos) return { ...p.turns[0], dist: null };
+  let best = S.walk.progress, bd = Infinity;
+  for (let i = S.walk.progress; i < Math.min(p.steps.length, S.walk.progress + 25); i++) {
+    for (const [x, y] of Planner.stepPoints(S.g, p.steps[i])) {
+      const d = Math.hypot(x - map.pos.x, y - map.pos.y);
+      if (d < bd) { bd = d; best = i; }
+    }
+  }
+  if (bd < 40) S.walk.progress = best;
+  const t = p.turns.find((tt) => tt.step > S.walk.progress);
+  return t ? { ...t, dist: Math.hypot(t.at[0] - map.pos.x, t.at[1] - map.pos.y) } : null;
+}
+function stopWalk(keepTrack) {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  clearInterval(tick);
+  if (wake) wake.release().catch(() => {});
+  wake = null;
+  map.pos = null;
+  delete S.meta.walk;
+  saveMeta();
+  if (!keepTrack) { S.walk = null; S.mode = "plan"; render(); }
+}
+function finishWalk() {
+  const track = S.walk.track;
+  stopWalk(true);
+  startEdit(new Set(S.plan.steps.map((s) => s.e)), track);
+}
+
+// ---------- confirm/fix, then save ----------
+function startEdit(edges, track) {
+  S.edit = { edges, track };
+  S.mode = "edit";
+  render();
+  map.fitPoints([...edges].flatMap((id) => { const xy = S.g.edges[id].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
+}
+function onMapTap(x, y) {
+  if (S.mode !== "edit") return;
+  const ids = Planner.edgesNear(S.g, x, y, 18 / map.view.scale);
+  if (!ids.length) return;
+  const id = ids[0];
+  if (S.edit.edges.has(id)) S.edit.edges.delete(id); else S.edit.edges.add(id);
+  render();
+}
+async function saveEdit() {
+  const now = new Date().toISOString();
+  const w = { id: `w-${Date.now().toString(36)}`, date: now, edges: [...S.edit.edges].map((id) => S.g.edges[id].key),
+    source: S.edit.track ? "walk" : "plan", savedAt: now };
+  if (S.edit.track && S.edit.track.length) w.track = S.edit.track;
+  S.walks = Store.mergeWalks(S.walks, [w]);
+  await saveWalks();
+  delete S.meta.plan;
+  await saveMeta();
+  S.edit = null; S.walk = null; S.plan = null;
+  S.mode = "saved";
+  render();
+}
+
+// ---------- files ----------
+async function backup() {
+  const now = new Date().toISOString();
+  const data = Store.exportFile(S.walks, S.meta.pins, now);
+  const file = new File([JSON.stringify(data)], `walks-backup-${todayKey()}.json`, { type: "application/json" });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Walks backup" });
+    else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
+    S.meta.lastBackupAt = now;
+    await saveMeta();
+    toast("✔ Backup shared");
+  } catch (e) {
+    if (e.name !== "AbortError") toast("✖ Backup failed: " + e.message);
+  }
+  render();
+}
+
+async function importFile(file) {
+  let obj;
+  try { obj = JSON.parse(await file.text()); } catch { return toast("✖ That isn't a walks file"); }
+  const kind = Store.fileKind(obj);
+  if (kind === "seed") {
+    if (S.seed && !confirm("Replace the street map with this seed file? Your saved walks are kept.")) return;
+    S.seed = obj;
+    await Store.put("seed", obj);
+    S.walks = Store.mergeWalks(S.walks.filter((w) => w.source !== "seed"), Store.seedWalks(obj));
+    await saveWalks();
+    load();
+    toast(`✔ Street map imported: ${obj.edges.length} streets, ${obj.walks.length} past walks`);
+  } else if (kind === "export") {
+    const before = S.walks.length;
+    S.walks = Store.mergeWalks(S.walks, obj.walks);
+    await saveWalks();
+    render();
+    toast(`✔ Backup merged: ${S.walks.length - before} new walk(s)`);
+  } else toast("✖ Not a walks seed or backup file");
+}
+
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text; t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 4000);
+}
+
+// ---------- menu ----------
+function openMenu() {
+  const n = liveWalks().filter((w) => w.source !== "seed").length;
+  let stats = "";
+  if (S.g) {
+    const walks = Planner.walksToIds(S.g, liveWalks());
+    const now = Date.now();
+    const c = (since) => Planner.coverage(S.g, walks, since);
+    const all = c(0), week = c(now - 7 * DAY), season = c(now - 90 * DAY);
+    const pct = (x) => Math.round(x.share * 100) + "%";
+    stats = `<p>Side streets walked: last 7 days ${pct(week)}, last 90 days ${pct(season)}, ever ${pct(all)} (${km(all.done)} of ${km(all.total)}).</p>`;
+  }
+  $("menuBody").innerHTML = `
+    ${stats}
+    <p>${n} walk${n === 1 ? "" : "s"} saved in the app.</p>
+    <div class="col">
+      <button id="mImport">⇩ Import seed or backup file</button>
+      <button id="mBackup" class="secondary">⇪ Share a backup</button>
+      <button id="mUndo" class="secondary">↶ Undo the last saved walk</button>
+      <a class="btn secondary" href="check.html">Device check</a>
+    </div>`;
+  $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
+  $("mBackup").onclick = () => { $("menu").close(); backup(); };
+  $("mUndo").onclick = async () => {
+    const last = [...S.walks].reverse().find((w) => w.source !== "seed" && !w.deleted);
+    if (!last || !confirm(`Remove the walk saved ${new Date(last.date).toLocaleString()}?`)) return;
+    S.walks = Store.mergeWalks(S.walks, [{ ...last, deleted: true, savedAt: new Date().toISOString() }]);
+    await saveWalks();
+    $("menu").close();
+    render();
+  };
+  $("menu").showModal();
+}
+
+// ---------- start ----------
+function load() {
+  if (!S.seed) { S.mode = "start"; render(); return; }
+  S.g = Planner.buildGraph(S.seed);
+  map.setGraph(S.g);
+  S.mode = "plan";
+  if (!restorePlan()) makePlan(false);
+  render();
+  map.fitPoints(planPoints());
+  const w = S.meta.walk;
+  if (w && w.day === todayKey() && S.plan) {
+    toast("A walk was in progress: continuing it");
+    startWalk();
+    S.walk.started = w.started;
+    S.walk.track = w.track || [];
+  }
+}
+
+// ?demo: an invented street grid with a few past walks, kept in memory only (nothing is saved).
+function demoSeed() {
+  const n = 15, block = 110, nodes = [], edges = [], keys = [], names = [""];
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) nodes.push([(c - 7) * block + (r % 2) * 12, (r - 7) * block]);
+  const id = (r, c) => r * n + c;
+  const add = (a, b, cls, name) => {
+    if (!names.includes(name)) names.push(name);
+    edges.push([a, b, block, cls, cls === "side" ? 8 : 2, names.indexOf(name), [...nodes[a], ...nodes[b]]]);
+    keys.push(`${a}-${b}`);
+  };
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    if (c + 1 < n) add(id(r, c), id(r, c + 1), r === 3 ? "main" : "side", r === 3 ? "Long Road" : `Street ${r + 1}`);
+    if (r + 1 < n) add(id(r, c), id(r + 1, c), c === 11 ? "path" : "side", c === 11 ? "" : `Avenue ${c + 1}`);
+  }
+  const loop = [];
+  for (let c = 7; c < 10; c++) loop.push(keys.indexOf(`${id(7, c)}-${id(7, c + 1)}`), keys.indexOf(`${id(9, c)}-${id(9, c + 1)}`));
+  for (let r = 7; r < 9; r++) loop.push(keys.indexOf(`${id(r, 7)}-${id(r + 1, 7)}`), keys.indexOf(`${id(r, 10)}-${id(r + 1, 10)}`));
+  const walks = Array.from({ length: 12 }, (_, i) => ({ d: `2026-11-${String(i + 1).padStart(2, "0")}`, e: loop }));
+  return { v: 1, kind: "walks-seed", origin: [0.05, 0.05], radius_m: 900, target_m: 2400, home: id(7, 7),
+    nodes, names, edges, keys, walks };
+}
+
+async function main() {
+  map = new MapView($("map"), onMapTap);
+  $("menuBtn").onclick = openMenu;
+  $("menuClose").onclick = () => $("menu").close();
+  $("fileIn").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importFile(f); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.mode === "walk") keepAwake(); });
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  if (new URLSearchParams(location.search).has("demo")) {
+    S.seed = demoSeed();
+    S.walks = Store.seedWalks(S.seed);
+    S.meta = {};
+    const put = Store.put;
+    Store.put = async () => {};        // demo: never save
+    void put;
+    $("top").querySelector(".title").textContent = "Walking Heatmap · demo";
+  } else {
+    S.seed = (await Store.get("seed")) || null;
+    S.walks = (await Store.get("walks")) || [];
+    S.meta = (await Store.get("meta")) || {};
+  }
+  load();
+}
+main();
