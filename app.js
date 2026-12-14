@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0 };
 const DAY = 86400000;
-const BUILD = 7;   // kept equal to version.json by ship
+const BUILD = 8;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -165,6 +165,7 @@ function render() {
     const m = [...e.edges].reduce((sum, id) => sum + S.g.edges[id].m, 0);
     sheet.innerHTML = `
       <h2>Check the route: ${km(m)}</h2>
+      ${gpsNote(e.gps)}
       <p class="small">White = will be saved as walked. Tap a street to add or remove it.</p>
       <div class="row"><button id="saveWalk">✔ Save walk</button><button id="discard" class="secondary">✖ Don't save</button></div>`;
     $("saveWalk").onclick = saveEdit;
@@ -189,6 +190,12 @@ function render() {
   }
   map.draw();
   maybeShowUpdate();
+}
+
+function gpsNote(gps) {
+  if (!gps) return "";
+  const n = (k, word) => `${k} street${k === 1 ? "" : "s"} ${word}`;
+  return `<p class="small">From GPS: ${gps.added || gps.dropped ? `${n(gps.added, "added")}, ${n(gps.dropped, "left out")}` : "the route as planned"}.</p>`;
 }
 
 function planPoints() {
@@ -270,12 +277,15 @@ function stopWalk(keepTrack) {
 function finishWalk() {
   const track = S.walk.track;
   stopWalk(true);
-  startEdit(new Set(S.plan.steps.map((s) => s.e)), track);
+  // Pre-fill the check screen from GPS: detours added, skipped streets dropped (the plan as is without usable fixes).
+  const pts = track.map(([t, lat, lon, acc]) => [t, ...toLocal(lat, lon), acc]);
+  const m = Planner.matchTrack(S.g, pts, S.plan.steps.map((s) => s.e));
+  startEdit(m.edges, track, m.matched ? { added: m.added.length, dropped: m.dropped.length } : null);
 }
 
 // ---------- confirm/fix, then save ----------
-function startEdit(edges, track) {
-  S.edit = { edges, track };
+function startEdit(edges, track, gps) {
+  S.edit = { edges, track, gps };
   S.mode = "edit";
   render();
   map.fitPoints([...edges].flatMap((id) => { const xy = S.g.edges[id].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));

@@ -237,20 +237,105 @@
     return out;
   }
 
+  // Nearest point of an edge's polyline to (x, y): { d: distance, s: metres along the polyline from its first point }.
+  function project(e, x, y) {
+    let best = Infinity, at = 0, run = 0;
+    for (let i = 0; i + 3 < e.xy.length; i += 2) {
+      const ax = e.xy[i], ay = e.xy[i + 1], bx = e.xy[i + 2], by = e.xy[i + 3];
+      const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy, len = Math.sqrt(L);
+      const t = L ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L)) : 0;
+      const d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
+      if (d < best) { best = d; at = run + t * len; }
+      run += len;
+    }
+    return { d: best, s: at, len: run };
+  }
+
+  // Points along an edge's polyline, at most stepM apart, ends included.
+  function alongEdge(e, stepM) {
+    const out = [[e.xy[0], e.xy[1]]];
+    for (let i = 0; i + 3 < e.xy.length; i += 2) {
+      const ax = e.xy[i], ay = e.xy[i + 1], bx = e.xy[i + 2], by = e.xy[i + 3];
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / stepM));
+      for (let k = 1; k <= n; k++) out.push([ax + (bx - ax) * k / n, ay + (by - ay) * k / n]);
+    }
+    return out;
+  }
+
   // Edges whose segments lie within maxM of point (x, y); nearest first.
   function edgesNear(g, x, y, maxM) {
     const out = [];
     for (const e of g.edges) {
-      let best = Infinity;
-      for (let i = 0; i + 3 < e.xy.length; i += 2) {
-        const ax = e.xy[i], ay = e.xy[i + 1], bx = e.xy[i + 2], by = e.xy[i + 3];
-        const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
-        const t = L ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L)) : 0;
-        best = Math.min(best, Math.hypot(x - ax - t * dx, y - ay - t * dy));
-      }
-      if (best <= maxM) out.push([best, e.id]);
+      const d = project(e, x, y).d;
+      if (d <= maxM) out.push([d, e.id]);
     }
     return out.sort((p, q) => p[0] - q[0]).map((p) => p[1]);
+  }
+
+  // Which streets a GPS track walked, starting from the planned ones.
+  // pts: [[t, x, y, acc]] in local metres. Each step between usable fixes is credited to the nearest edge, as the
+  // stretch of that edge it spans (so standing still at a corner covers almost nothing). An off-route edge is added
+  // when MATCH_SHARE of it is covered. A planned edge is dropped only when almost none of it is covered and no gap
+  // in the track (a jump between fixes, or home to the first fix and the last fix to home) could have walked it.
+  const MATCH_M = 25, MATCH_SHARE = 0.6, DROP_SHARE = 0.15, GAP_M = 30, MAX_ACC = 35, THIN_M = 4, KEEP_SHORT_M = 20;
+  function matchTrack(g, pts, planned) {
+    const plannedSet = new Set(planned);
+    const kept = [];
+    for (const p of pts) {
+      if (p[3] > MAX_ACC) continue;
+      const q = kept[kept.length - 1];
+      if (!q || Math.hypot(p[1] - q[1], p[2] - q[2]) >= THIN_M) kept.push(p);
+    }
+    if (kept.length < 2) return { edges: plannedSet, added: [], dropped: [], matched: false };
+    const [hx, hy] = g.nodes[g.home];
+    const gaps = [[hx, hy, kept[0][1], kept[0][2]]];
+    const spans = new Map();                          // edge id → [[s0, s1], ...]
+    for (let i = 1; i < kept.length; i++) {
+      const [, x0, y0] = kept[i - 1], [, x1, y1] = kept[i];
+      if (Math.hypot(x1 - x0, y1 - y0) > GAP_M) { gaps.push([x0, y0, x1, y1]); continue; }
+      let best = null;
+      for (const e of g.edges) {
+        const p = project(e, (x0 + x1) / 2, (y0 + y1) / 2);
+        if (p.d <= MATCH_M && (!best || p.d < best.d)) best = { e, d: p.d };
+      }
+      if (!best) continue;
+      const s0 = project(best.e, x0, y0).s, s1 = project(best.e, x1, y1).s;
+      if (!spans.has(best.e.id)) spans.set(best.e.id, []);
+      spans.get(best.e.id).push([Math.min(s0, s1), Math.max(s0, s1)]);
+    }
+    const last = kept[kept.length - 1];
+    gaps.push([last[1], last[2], hx, hy]);
+    const lens = new Map([...spans.keys(), ...plannedSet].map((id) => [id, project(g.edges[id], 0, 0).len]));
+    const covered = (id) => {
+      const list = (spans.get(id) || []).sort((a, b) => a[0] - b[0]);
+      let total = 0, from = 0, to = -1;
+      for (const [a, b] of list) {
+        if (a > to) { if (to >= from) total += to - from; from = a; to = b; } else to = Math.max(to, b);
+      }
+      if (to >= from) total += to - from;
+      return total / Math.max(lens.get(id), 1);
+    };
+    // A gap from A to B could have walked any edge with a point p where |Ap| + |pB| stays near the straight jump.
+    const inGap = (e) => gaps.some(([ax, ay, bx, by]) => {
+      const budget = 1.5 * Math.hypot(bx - ax, by - ay) + 40;
+      return alongEdge(e, 10).some(([x, y]) => Math.hypot(x - ax, y - ay) + Math.hypot(x - bx, y - by) <= budget);
+    });
+    const edges = new Set(), added = [], dropped = [];
+    for (const id of plannedSet) {
+      const e = g.edges[id];
+      if (e.m < KEEP_SHORT_M || covered(id) >= DROP_SHARE || inGap(e)) edges.add(id); else dropped.push(id);
+    }
+    for (const id of spans.keys()) {
+      if (!plannedSet.has(id) && covered(id) >= MATCH_SHARE) { edges.add(id); added.push(id); }
+    }
+    // Short connectors rarely win a step of their own: fill one that joins walked streets where the track passed over it.
+    const touches = (n, self) => g.adj[n].some(([, id]) => id !== self && edges.has(id));
+    for (const e of g.edges) {
+      if (e.m >= KEEP_SHORT_M || edges.has(e.id) || !touches(e.a, e.id) || !touches(e.b, e.id)) continue;
+      const [mx, my] = alongEdge(e, e.m / 2 + 1)[1];
+      if (kept.some((p) => Math.hypot(p[1] - mx, p[2] - my) <= MATCH_M)) { edges.add(e.id); added.push(e.id); }
+    }
+    return { edges, added, dropped, matched: true };
   }
 
   // Coverage of side streets: metres walked since `sinceMs` out of all side-street metres.
@@ -324,7 +409,7 @@
   }
 
   const api = { buildGraph, setHome, walksToIds, tour, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
-    edgesNear, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
+    edgesNear, matchTrack, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;
 })(this);
