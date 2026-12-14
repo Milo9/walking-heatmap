@@ -326,14 +326,14 @@
       if (e.m < KEEP_SHORT_M || covered(id) >= DROP_SHARE || inGap(e)) edges.add(id); else dropped.push(id);
     }
     for (const id of spans.keys()) {
-      if (!plannedSet.has(id) && covered(id) >= MATCH_SHARE) { edges.add(id); added.push(id); }
+      if (!plannedSet.has(id) && g.edges[id].m >= KEEP_SHORT_M && covered(id) >= MATCH_SHARE) { edges.add(id); added.push(id); }
     }
-    // Short connectors rarely win a step of their own: fill one that joins walked streets where the track passed over it.
+    // Short edges are judged by their neighbours, not by GPS jitter: fill one that joins walked streets where the track passed over it.
     const touches = (n, self) => g.adj[n].some(([, id]) => id !== self && edges.has(id));
     for (const e of g.edges) {
       if (e.m >= KEEP_SHORT_M || edges.has(e.id) || !touches(e.a, e.id) || !touches(e.b, e.id)) continue;
       const [mx, my] = alongEdge(e, e.m / 2 + 1)[1];
-      if (kept.some((p) => Math.hypot(p[1] - mx, p[2] - my) <= MATCH_M)) { edges.add(e.id); added.push(e.id); }
+      if (kept.some((p) => Math.hypot(p[1] - mx, p[2] - my) <= MATCH_M)) edges.add(e.id);   // a fill, not news: not in `added`
     }
     return { edges, added, dropped, matched: true };
   }

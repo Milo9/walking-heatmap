@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0 };
 const DAY = 86400000;
-const BUILD = 8;   // kept equal to version.json by ship
+const BUILD = 9;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
