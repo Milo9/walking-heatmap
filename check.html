@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Device check · Walking Heatmap</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1>Device check</h1>
+  <p class="small">Run this once in Safari and once from the home-screen icon. Nothing leaves the phone unless you share it.</p>
+
+  <div class="card">
+    <h2>1. Saving on this phone</h2>
+    <p id="mode"></p>
+    <p id="store"></p>
+    <p id="launches"></p>
+    <p id="persist"></p>
+  </div>
+
+  <div class="card">
+    <h2>2. GPS while walking</h2>
+    <p class="small">Start, then walk a minute. Try locking the screen for 20 seconds and coming back.</p>
+    <button id="gpsStart">Start GPS</button><button id="gpsStop" class="secondary">Stop</button>
+    <p id="gps" class="status">○ Not started</p>
+    <p id="gpsDetail" class="small"></p>
+    <p id="wake" class="small"></p>
+  </div>
+
+  <div class="card">
+    <h2>3. Import a file</h2>
+    <p class="small">Pick any file from Files (for example one you sent yourself). It is saved inside the app.</p>
+    <input type="file" id="file">
+    <button id="big" class="secondary">Save a 5 MB test instead</button>
+    <p id="imp" class="status">○ Nothing imported yet</p>
+  </div>
+
+  <div class="card">
+    <h2>4. Share a file out</h2>
+    <button id="share">Share a test file</button>
+    <p id="shr" class="status">○ Not tried</p>
+  </div>
+
+  <div class="card">
+    <h2>Results</h2>
+    <pre id="out"></pre>
+    <button id="copy">Copy results</button>
+    <p id="copied" class="small"></p>
+  </div>
+
+  <script src="check.js"></script>
+</body>
+</html>

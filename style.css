@@ -1,0 +1,14 @@
+:root { color-scheme: dark; }
+body { font: 17px/1.45 system-ui, -apple-system, sans-serif; margin: 0; background: #181c24; color: #eee;
+  padding: max(1rem, env(safe-area-inset-top)) 1rem max(2rem, env(safe-area-inset-bottom)); }
+h1 { font-size: 1.4rem; margin: .5rem 0; }
+h2 { font-size: 1.05rem; margin: 0 0 .35rem; }
+a { color: #fff; }
+.card { background: #232836; border-radius: 12px; padding: .9rem 1rem; margin: .8rem 0; }
+.card p { margin: .3rem 0; }
+button, .btn { font: inherit; font-weight: 600; background: #eee; color: #111; border: 0; border-radius: 10px;
+  padding: .65rem 1rem; margin: .3rem .4rem .3rem 0; display: inline-block; text-decoration: none; }
+button.secondary { background: transparent; color: #eee; border: 2px solid #eee; }
+.status { font-weight: 700; }
+.small { font-size: .85rem; opacity: .8; }
+pre { white-space: pre-wrap; font-size: .8rem; background: #111; padding: .6rem; border-radius: 8px; }

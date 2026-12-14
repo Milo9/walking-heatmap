@@ -2,15 +2,24 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Walking Heatmap</title>
-  <style>
-    body { font: 17px/1.5 system-ui, sans-serif; margin: 0; padding: 2rem 1.25rem; background: #111; color: #eee; }
-    h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
-  </style>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <h1>Walking Heatmap</h1>
-  <p>Coming soon: a new walking loop every evening.</p>
+  <p>A new walking loop every evening. Coming soon.</p>
+  <div class="card">
+    <h2>Device check</h2>
+    <p>Tests GPS, saving, file import and sharing on this phone.</p>
+    <a class="btn" href="check.html">Open the device check</a>
+  </div>
+  <script>
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+  </script>
 </body>
 </html>
