@@ -119,9 +119,11 @@
     return path.reverse();
   }
 
-  function nearestNode(g, x, y, avoidMain) {
+  // minDegree 3: only real crossings, so a loop never has to turn back at a dead end or mid-street.
+  function nearestNode(g, x, y, avoidMain, minDegree = 0) {
     let best = -1, bd = Infinity;
     for (let i = 0; i < g.nodes.length; i++) {
+      if (g.adj[i].length < minDegree) continue;
       if (avoidMain && g.adj[i].every(([, id]) => g.edges[id].cls === "main")) continue;
       const d = (g.nodes[i][0] - x) ** 2 + (g.nodes[i][1] - y) ** 2;
       if (d < bd) { bd = d; best = i; }
@@ -143,6 +145,27 @@
     }
     score -= repeatM / 100;   // discourage there-and-back stretches
     return { score, length, newM, houses, newStreets, repeatM, edgeSet: seen };
+  }
+
+  // Dead legs: places where the route walks a street and turns straight back along it (away from home).
+  // Returns the step indexes where the U-turn happens.
+  function uturns(g, steps) {
+    const out = [];
+    for (let i = 1; i < steps.length; i++) {
+      if (steps[i].e === steps[i - 1].e && !g.edges[steps[i].e].nearHome) out.push(i);
+    }
+    return out;
+  }
+
+  // Remove walk-in-and-straight-back stretches (each U-turn and the street pairs around it), away from home.
+  function cutDeadLegs(g, steps) {
+    const out = [];
+    for (const s of steps) {
+      const top = out[out.length - 1];
+      if (top && top.e === s.e && top.from === s.to && !g.edges[s.e].nearHome) out.pop();
+      else out.push(s);
+    }
+    return out;
   }
 
   function jaccard(a, b) {
@@ -177,20 +200,23 @@
       const r = (target / 4.2) * scale * (0.75 + 0.5 * rand());
       const th = rand() * 2 * Math.PI;
       const spread = (0.7 + 1.0 * rand()) * (rand() < 0.5 ? -1 : 1);
-      const w1 = nearestNode(g, hx + r * Math.sin(th), hy + r * Math.cos(th), true);
-      const w2 = nearestNode(g, hx + r * Math.sin(th + spread), hy + r * Math.cos(th + spread), true);
+      const w1 = nearestNode(g, hx + r * Math.sin(th), hy + r * Math.cos(th), true, 3);
+      const w2 = nearestNode(g, hx + r * Math.sin(th + spread), hy + r * Math.cos(th + spread), true, 3);
       if (w1 < 0 || w2 < 0 || w1 === w2 || w1 === g.home || w2 === g.home) continue;
       const used = new Set();
-      const cost = (id) => baseCost[id] * (used.has(id) && !g.edges[id].nearHome ? 6 : 1);
-      const steps = [];
+      let arrived = -1;              // a leg may not leave a waypoint along the street it arrived on
+      const cost = (id) => id === arrived ? Infinity : baseCost[id] * (used.has(id) && !g.edges[id].nearHome ? 6 : 1);
+      let steps = [];
       let ok = true;
       for (const [a, b] of [[g.home, w1], [w1, w2], [w2, g.home]]) {
         const leg = shortest(g, a, b, cost);
         if (!leg) { ok = false; break; }
         leg.forEach((s) => used.add(s.e));
         steps.push(...leg);
+        arrived = leg[leg.length - 1].e;
       }
       if (!ok) continue;
+      steps = cutDeadLegs(g, steps);
       const s = scoreRoute(g, steps, fresh);
       scale *= Math.min(1.25, Math.max(0.8, Math.sqrt(target / s.length)));
       if (Math.abs(s.length - target) > tol * target) continue;
@@ -535,7 +561,7 @@
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, splitStep, scoreRoute,
+  const api = { uturns, cutDeadLegs, buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, splitStep, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;
