@@ -343,6 +343,45 @@
     return { edges, added, dropped, matched: true };
   }
 
+  // Walking simulator, part 1: points stepM apart along a route (no jitter), and the step each point is on.
+  function simPoints(g, steps, stepM = 1.4) {
+    const pts = [], stepOf = [];
+    let carry = 0;
+    steps.forEach((st, k) => {
+      const poly = stepPoints(g, st);
+      for (let i = 1; i < poly.length; i++) {
+        const [ax, ay] = poly[i - 1], [bx, by] = poly[i], len = Math.hypot(bx - ax, by - ay);
+        let d = carry;
+        for (; d < len; d += stepM) { pts.push([ax + (bx - ax) * d / len, ay + (by - ay) * d / len]); stepOf.push(k); }
+        carry = d - len;
+      }
+    });
+    const last = stepPoints(g, steps[steps.length - 1]).pop();
+    pts.push(last); stepOf.push(steps.length - 1);
+    return { pts, stepOf };
+  }
+
+  // Walking simulator, part 2: leave the route at the end of step i by a street it doesn't use, and rejoin it a few
+  // steps on, by the shortest way that keeps off the planned streets. Returns the new steps, or null if none fits.
+  function detour(g, steps, i) {
+    if (i < 0 || i + 1 >= steps.length) return null;
+    const planned = new Set(steps.map((s) => s.e)), n = steps[i].to;
+    const cost = (id) => g.edges[id].m * (planned.has(id) ? 5 : 1);
+    let best = null;
+    for (const [m, id] of g.adj[n]) {
+      if (planned.has(id)) continue;
+      let skipped = 0;
+      for (let j = i + 1; j < Math.min(steps.length, i + 8); j++) {
+        skipped += g.edges[steps[j].e].m;
+        const back = shortest(g, m, steps[j].to, (e) => (e === id ? Infinity : cost(e)));
+        if (!back) continue;
+        const extra = g.edges[id].m + back.reduce((t, s) => t + g.edges[s.e].m, 0) - skipped;
+        if (!best || extra < best.extra) best = { extra, steps: [...steps.slice(0, i + 1), { e: id, from: n, to: m }, ...back, ...steps.slice(j + 1)] };
+      }
+    }
+    return best && best.steps;
+  }
+
   // Per walk, oldest first: metres walked and metres walked for the first time (streets no earlier walk had).
   // walks: [{ id, date, edges: [edge ids] }].
   function walkStats(g, walks) {
@@ -484,7 +523,7 @@
   }
 
   const api = { buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, scoreRoute,
-    edgesNear, matchTrack, walkStats, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
+    edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;
 })(this);

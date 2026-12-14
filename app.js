@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const S = { seed: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
   hist: { sel: null, limit: 40 }, heatRange: "90" };
 const DAY = 86400000;
-const BUILD = 12;   // kept equal to version.json by ship
+const BUILD = 13;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -154,9 +154,13 @@ function render() {
         <p class="small" id="walkInfo"></p>
         <div class="row"><button id="finish">■ Finish walk</button><button id="recentre" class="secondary">◎ Centre</button>
         <button id="cancelWalk" class="secondary">✖ Cancel</button></div>
-        <button id="pinHere" class="secondary wide">★ Pin a great display here</button>`;
+        ${S.walk.sim ? `<div class="row"><button id="simSpeed" class="secondary">⏩ ${S.walk.sim.speed}×</button>
+          <button id="simPause" class="secondary">⏸ Stop here</button></div>
+          <div class="row"><button id="simDetour" class="secondary">↪ Detour</button><button id="simLose" class="secondary">📶 Lose GPS 30 s</button></div>`
+        : `<button id="pinHere" class="secondary wide">★ Pin a great display here</button>`}`;
       $("finish").onclick = finishWalk;
-      $("pinHere").onclick = async () => {
+      if (S.walk.sim) simControls();
+      else $("pinHere").onclick = async () => {
         if (!map.pos) return toast("Waiting for GPS…");
         await addPin(map.pos.x, map.pos.y);
         toast("★ Display pinned");
@@ -168,10 +172,10 @@ function render() {
     }
     const w = S.walk;
     const next = nextTurn();
-    const mins = Math.floor((Date.now() - w.started) / 60000);
+    const mins = Math.floor(((w.sim ? w.sim.clock : Date.now()) - w.started) / 60000);
     $("nextLine").innerHTML = next ? `<b>${next.n}</b> ${next.text}${next.dist != null ? ` · ${Math.round(next.dist / 10) * 10} m` : ""}`
       : "Last stretch: head home";
-    $("walkInfo").textContent = `${mins} min walking · GPS ${w.status}`;
+    $("walkInfo").textContent = `${w.sim ? "Simulated · " : ""}${mins} min walking · GPS ${w.status}`;
   } else if (S.mode === "edit") {
     const e = S.edit;
     const m = [...e.edges].reduce((sum, id) => sum + S.g.edges[id].m, 0);
@@ -179,9 +183,9 @@ function render() {
       <h2>Check the route: ${km(m)}</h2>
       ${gpsNote(e.gps)}
       <p class="small">White = will be saved as walked. Tap a street to add or remove it.</p>
-      <div class="row"><button id="saveWalk">✔ Save walk</button><button id="discard" class="secondary">✖ Don't save</button></div>`;
+      <div class="row"><button id="saveWalk">${e.sim ? "✔ Done (simulated, not saved)" : "✔ Save walk"}</button>${e.sim ? "" : `<button id="discard" class="secondary">✖ Don't save</button>`}</div>`;
     $("saveWalk").onclick = saveEdit;
-    $("discard").onclick = () => { if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; S.mode = "plan"; render(); } };
+    if ($("discard")) $("discard").onclick = () => { if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; S.mode = "plan"; render(); } };
   } else if (S.mode === "home") {
     sheet.innerHTML = `<h2>⌂ Move home</h2>
       <p class="small">Tap the map where home is. The ring snaps to the nearest street corner.</p>
@@ -289,12 +293,17 @@ let watchId = null, wake = null, tick = null;
 async function keepAwake() {
   try { if ("wakeLock" in navigator) wake = await navigator.wakeLock.request("screen"); } catch { wake = null; }
 }
-function startWalk(resume) {
+function startWalk(resume, sim) {
   const started = resume ? resume.started : Date.now(), track = resume ? resume.track || [] : [];
-  S.walk = { started, track, status: "starting…", progress: 0 };
-  S.meta.walk = { day: todayKey(), started, track };
+  S.walk = { started, track, status: "starting…", progress: 0, sim: sim ? newSim(started) : null };
   S.mode = "walk";
   map.follow = true;
+  if (sim) {                         // simulated: fixes come from a timer, and nothing is kept for a resume
+    simTimer = setInterval(simTick, 250);
+    render();
+    return;
+  }
+  S.meta.walk = { day: todayKey(), started, track };
   keepAwake();
   if (navigator.geolocation) {
     watchId = navigator.geolocation.watchPosition(onFix, (e) => { S.walk.status = "unavailable (" + (e.message || e.code) + ")"; render(); },
@@ -305,15 +314,65 @@ function startWalk(resume) {
   render();
 }
 function onFix(p) {
+  if (!S.walk) return;
+  addFix(p);
+  if (map.follow) centreOnMe();
+  render();
+}
+function addFix(p) {
   const w = S.walk;
-  if (!w) return;
   w.track.push([p.timestamp || Date.now(), p.coords.latitude, p.coords.longitude, Math.round(p.coords.accuracy)]);
   const [x, y] = toLocal(p.coords.latitude, p.coords.longitude);
   map.pos = { x, y, acc: p.coords.accuracy };
   w.status = `±${Math.round(p.coords.accuracy)} m`;
-  if (w.track.length % 10 === 0) { S.meta.walk.track = w.track; saveMeta(); }
-  if (map.follow) centreOnMe();
-  render();
+  if (!w.sim && w.track.length % 10 === 0) { S.meta.walk.track = w.track; saveMeta(); }
+}
+
+// ---------- walking simulator (for testing at a desk) ----------
+// Walks tonight's route at 1 fix per simulated second, 1.4 m apart, with a few metres of jitter, through the same
+// code as real GPS. Detour, standing still and a GPS gap can be triggered; a simulated walk is never saved.
+let simTimer = null;
+const SIM_SPEEDS = [1, 10, 30];
+function newSim(started) {
+  const steps = S.plan.steps;
+  return { steps, ...Planner.simPoints(S.g, steps), idx: 0, speed: 10, paused: false, lose: 0, due: 0, clock: started,
+    rand: Planner.rng(started & 0xffff) };
+}
+function simTick() {
+  const w = S.walk, sim = w && w.sim;
+  if (!sim) return;
+  sim.due += sim.speed / 4;
+  let fixes = 0;
+  for (; sim.due >= 1; sim.due -= 1) {
+    sim.clock += 1000;
+    if (!sim.paused && sim.idx < sim.pts.length - 1) sim.idx += 1;
+    if (sim.lose > 0) { sim.lose -= 1; w.status = "lost (simulated)"; continue; }
+    const [x, y] = sim.pts[sim.idx];
+    const [lat, lon] = toLatLon(x + (sim.rand() - 0.5) * 8, y + (sim.rand() - 0.5) * 8);
+    addFix({ timestamp: sim.clock, coords: { latitude: lat, longitude: lon, accuracy: 5 } });
+    fixes++;
+  }
+  if (sim.idx >= sim.pts.length - 1) w.status = "home: tap Finish walk";
+  if (fixes || sim.lose) { if (map.follow) centreOnMe(); render(); }
+}
+function simControls() {
+  const sim = S.walk.sim;
+  $("simSpeed").onclick = () => {
+    sim.speed = SIM_SPEEDS[(SIM_SPEEDS.indexOf(sim.speed) + 1) % SIM_SPEEDS.length];
+    $("simSpeed").textContent = `⏩ ${sim.speed}×`;
+  };
+  $("simPause").onclick = () => {
+    sim.paused = !sim.paused;
+    $("simPause").textContent = sim.paused ? "▶ Walk on" : "⏸ Stop here";
+  };
+  $("simDetour").onclick = () => {
+    const steps = Planner.detour(S.g, sim.steps, sim.stepOf[sim.idx]);
+    if (!steps) return toast("No detour from here");
+    const next = Planner.simPoints(S.g, steps);    // same route up to the next corner, so the index carries over
+    Object.assign(sim, { steps, pts: next.pts, stepOf: next.stepOf });
+    toast("↪ Taking a side street at the next corner");
+  };
+  $("simLose").onclick = () => { sim.lose = 30; toast("📶 No GPS for 30 s (simulated)"); };
 }
 function centreOnMe() {
   if (!map.pos) return;
@@ -340,21 +399,24 @@ function nextTurn() {
 function stopWalk(keepTrack) {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
   watchId = null;
+  clearInterval(simTimer);
+  simTimer = null;
   clearInterval(tick);
   if (wake) wake.release().catch(() => {});
   wake = null;
   map.pos = null;
-  delete S.meta.walk;
-  saveMeta();
+  if (S.meta.walk) { delete S.meta.walk; saveMeta(); }
   if (!keepTrack) { S.walk = null; S.mode = "plan"; render(); }
 }
 function finishWalk() {
-  const track = S.walk.track;
+  const track = S.walk.track, sim = !!S.walk.sim;
   stopWalk(true);
   // Pre-fill the check screen from GPS: detours added, skipped streets dropped (the plan as is without usable fixes).
   const pts = track.map(([t, lat, lon, acc]) => [t, ...toLocal(lat, lon), acc]);
   const m = Planner.matchTrack(S.g, pts, S.plan.steps.map((s) => s.e));
   startEdit(m.edges, track, m.matched ? { added: m.added.length, dropped: m.dropped.length } : null);
+  S.edit.sim = sim;
+  render();
 }
 
 // ---------- confirm/fix, then save ----------
@@ -390,6 +452,12 @@ async function onMapTap(x, y) {
   render();
 }
 async function saveEdit() {
+  if (S.edit.sim) {                  // a simulated walk only shows the check screen; it never joins the real walks
+    S.edit = null; S.walk = null;
+    toast("Simulated walk: nothing saved");
+    toPlan(false);
+    return;
+  }
   const now = new Date().toISOString();
   const w = { id: uid("w"), date: now, edges: [...S.edit.edges].map((id) => S.g.edges[id].key),
     source: S.edit.track ? "walk" : "plan", savedAt: now };
@@ -499,6 +567,7 @@ function openMenu() {
     <div class="col">
       ${busy ? "" : `<button id="mImport">⇩ Import seed or backup file</button>`}
       <button id="mBackup" class="secondary">⇪ Share a backup</button>
+      ${S.mode === "plan" && S.plan ? `<button id="mSim" class="secondary">🧪 Simulate tonight's walk</button>` : ""}
       ${S.g && !busy ? `<button id="mHeat" class="secondary">◐ Heatmap</button>` : ""}
       ${S.g && !busy ? `<button id="mHistory" class="secondary">🗓 Past walks (${liveWalks().length})</button>` : ""}
       ${S.g && !busy ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
@@ -507,6 +576,7 @@ function openMenu() {
       <a class="btn secondary" href="check.html">Device check</a>
     </div>`;
   if ($("mImport")) $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
+  if ($("mSim")) $("mSim").onclick = () => { $("menu").close(); startWalk(null, true); };
   if ($("mHeat")) $("mHeat").onclick = () => { $("menu").close(); S.mode = "heat"; render(); fitEdges([...map.heat.keys()]); };
   if ($("mHistory")) $("mHistory").onclick = () => { $("menu").close(); S.hist = { sel: null, limit: 40 }; S.mode = "history"; render(); };
   $("mBackup").onclick = () => { $("menu").close(); backup(); };
