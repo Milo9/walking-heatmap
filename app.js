@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], meta: {}, p
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 25;   // kept equal to version.json by ship
+const BUILD = 26;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -285,14 +285,18 @@ function render() {
     for (const key of ["7", "90", "all"]) $(`heat-${key}`).onclick = () => { S.meta.heatRange = key; saveMeta(); render(); };
     $("heatDone").onclick = () => toPlan(false);
   } else if (S.mode === "saved") {
-    sheet.innerHTML = `<h2>✔ Walk saved</h2>
+    const safe = syncOn() && !unbackedCount();
+    sheet.innerHTML = safe ? `<h2>✔ Walk saved</h2>
+      <p>A backup was sent home.</p>
+      <div class="row"><button id="later">✔ Done</button></div>` : `<h2>✔ Walk saved</h2>
       <p>This phone holds the only copy. Send a backup to yourself now?</p>
       <div class="row"><button id="backup1">⇪ Share backup</button><button id="later" class="secondary">Later</button></div>`;
-    $("backup1").onclick = async () => { await backup(); toPlan(true); };
+    if (!safe) $("backup1").onclick = async () => { await backup(); toPlan(true); };
     $("later").onclick = () => toPlan(true);
   }
   map.draw();
   maybeShowUpdate();
+  showOffer();
 }
 
 // Which walks the heatmap shows ("7", "90" or "all" days), saved; all walks until one is picked.
@@ -613,6 +617,8 @@ async function saveEdit() {
   S.edit = null; S.walk = null; S.plan = null;
   S.mode = "saved";
   render();
+  lastSync = 0;
+  syncNow(false);
 }
 
 // ---------- files ----------
@@ -633,15 +639,23 @@ async function backup() {
 }
 
 async function importFile(file) {
+  const text = await file.text();
+  await importText(text, await Sync.sha256(text), false);
+}
+// synced: fetched by home sync after a tap on "Get it" (no second question, and the map layer stays as it is).
+// The hash is kept so home sync knows which files this phone already has.
+async function importText(text, sha, synced) {
   let obj;
-  try { obj = JSON.parse(await file.text()); } catch { return toast("✖ That isn't a walks file"); }
+  try { obj = JSON.parse(text); } catch { return toast("✖ That isn't a walks file"); }
   const kind = Store.fileKind(obj);
   if (kind === "seed") {
-    if (S.seed && !confirm("Replace the street map with this seed file? Your saved walks are kept.")) return;
+    if (!synced && S.seed && !confirm("Replace the street map with this seed file? Your saved walks are kept.")) return;
     S.seed = obj;
     await Store.put("seed", obj);
     S.walks = Store.mergeWalks(S.walks.filter((w) => w.source !== "seed"), Store.seedWalks(obj));
     await saveWalks();
+    S.meta.have = { ...S.meta.have, seed: sha };
+    await saveMeta();
     load();
     toast(`✔ Street map imported: ${obj.edges.length} streets, ${obj.walks.length} past walks`);
   } else if (kind === "export") {
@@ -661,11 +675,109 @@ async function importFile(file) {
     S.imagery = { ...obj, tiles };
     await Store.put("imagery", S.imagery);
     map.setImagery(S.imagery);
-    S.meta.layer = "satellite";
+    if (!synced) S.meta.layer = "satellite";
+    S.meta.have = { ...S.meta.have, imagery: sha };
     await saveMeta();
     render();
     toast(`✔ Satellite photos imported (${Object.keys(tiles).length} tiles)`);
   } else toast("✖ Not a walks seed, backup or satellite file");
+}
+
+// ---------- home sync ----------
+// Opening the app at home (or saving a walk there) sends a backup when something changed, then looks for newer map
+// files and offers them. Away from home nothing answers, and nothing is said unless "Sync now" was tapped.
+const SYNC_GAP_MS = 60 * 1000;
+let syncing = false, lastSync = 0, offered = null, declined = "";
+const syncOn = () => !!(S.meta.sync && S.meta.sync.addr && S.meta.sync.code);
+const syncBusy = () => S.mode === "walk" || S.mode === "edit";
+async function syncNow(asked) {
+  if (!syncOn() || syncing || syncBusy() || (!asked && Date.now() - lastSync < SYNC_GAP_MS)) return;
+  syncing = true;
+  lastSync = Date.now();
+  const conf = { ...S.meta.sync };
+  let sent = false;
+  try {
+    const now = new Date().toISOString(), file = Store.exportFile(S.walks, S.pins, now);
+    const print = await Sync.fingerprint(file);
+    if ((file.walks.length || file.pins.length) && print !== conf.sent) {
+      await Sync.sendBackup(conf, file);
+      sent = true;
+      S.meta.lastBackupAt = now;
+      if (S.meta.sync) S.meta.sync.sent = print;
+      await saveMeta();
+    }
+    const list = await Sync.listing(conf);
+    if (S.meta.sync) S.meta.sync.at = new Date().toISOString();
+    await saveMeta();
+    const kinds = Sync.news(list, S.meta.have);
+    offered = kinds.length ? { list, kinds } : null;
+    if (asked) {
+      declined = "";
+      toast(`✔ Synced: ${sent ? "backup sent" : "backup up to date"}${offered ? "" : ", no new map files"}`);
+    } else if (sent) toast("✔ Backup sent home");
+    showOffer();
+  } catch (e) {
+    if (asked) toast(e.kind === "away" ? "✖ No answer. Are you on your home Wi-Fi?" : `✖ Sync failed: ${e.message}`);
+    else if (e.kind === "passcode") toast("✖ Home sync: the passcode is wrong");
+  } finally { syncing = false; }
+  if (sent && (S.mode === "plan" || S.mode === "saved")) render();      // the "not backed up" lines go
+}
+const offerKey = () => (offered ? offered.kinds.map((k) => offered.list[k].sha256).join() : "");
+function showOffer() {
+  const show = !!offered && !syncBusy() && S.mode !== "saved" && $("updateToast").hidden && offerKey() !== declined;
+  if (show) {
+    const mb = offered.kinds.reduce((sum, k) => sum + offered.list[k].size, 0) / 1e6;
+    $("syncText").textContent = `⇩ New at home: ${offered.kinds.map((k) => (k === "seed" ? "street map" : "satellite photos")).join(" and ")} (${mb.toFixed(1)} MB)`;
+  }
+  $("syncToast").hidden = !show;
+}
+async function getOffered() {
+  if (syncing || !offered) return;
+  syncing = true;
+  const { list, kinds } = offered, conf = { ...S.meta.sync };
+  offered = null;
+  showOffer();
+  try {
+    for (const k of kinds) {
+      toast(`… Fetching the ${k === "seed" ? "street map" : "satellite photos"}`);
+      const f = await Sync.download(conf, k, list[k].sha256);
+      if (syncBusy()) { toast("New map files wait until after this walk"); break; }
+      await importText(f.text, f.sha, true);
+    }
+  } catch (e) {
+    toast(e.kind === "away" ? "✖ The connection to home was lost. Try Sync again." : `✖ Sync failed: ${e.message}`);
+  } finally { syncing = false; }
+}
+function openSync() {
+  const s = S.meta.sync || {};
+  $("menuBody").innerHTML = `
+    <p class="menuLabel">Home sync</p>
+    <p class="small">At home, opening the app sends a backup of your walks to your own server and offers new map files. The address and
+      passcode stay on this phone.</p>
+    <p><input id="syncAddr" class="text" type="text" inputmode="url" placeholder="name.local:8786" aria-label="Server address"
+      autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></p>
+    <p><input id="syncCode" class="text" type="text" placeholder="passcode" aria-label="Passcode"
+      autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></p>
+    <div class="col"><button id="syncSave">✔ Save and sync now</button>
+      ${syncOn() ? `<button id="syncOff" class="secondary">✖ Turn off</button>` : ""}</div>
+    <p class="small">${s.at ? `Last synced ${new Date(s.at).toLocaleString()}.` : "Not synced yet."}</p>`;
+  $("syncAddr").value = s.addr || "";
+  $("syncCode").value = s.code || "";
+  $("syncSave").onclick = async () => {
+    const addr = Sync.cleanAddr($("syncAddr").value), code = $("syncCode").value.trim();
+    if (!addr || !code) return alert("Type the address and the passcode first.");
+    S.meta.sync = { ...(addr === s.addr ? s : {}), addr, code };      // another server starts without a backup
+    await saveMeta();
+    $("menu").close();
+    syncNow(true);
+  };
+  if ($("syncOff")) $("syncOff").onclick = async () => {
+    delete S.meta.sync;
+    offered = null;
+    await saveMeta();
+    $("menu").close();
+    showOffer();
+  };
 }
 
 function toast(text) {
@@ -751,6 +863,7 @@ function openMenu() {
     </div>
     <p class="menuLabel">Files</p>
     <div class="col">
+      ${busy ? "" : `<button id="mSync" class="secondary">⇄ Home sync: ${syncOn() ? "on" : "off"}</button>`}
       ${busy ? "" : `<button id="mImport">⇩ Import a seed, backup or satellite file</button>`}
       <button id="mBackup" class="secondary">⇪ Share a backup</button>
     </div>
@@ -767,6 +880,7 @@ function openMenu() {
       <a class="btn secondary" href="check.html">Device check</a>
     </div>
     <p class="small">${stats}${n} walk${n === 1 ? "" : "s"} saved in the app · build ${BUILD}</p>`;
+  if ($("mSync")) $("mSync").onclick = openSync;
   if ($("mImport")) $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
   if ($("mSim")) $("mSim").onclick = () => { $("menu").close(); startWalk(null, true); };
   if ($("mHeat")) $("mHeat").onclick = () => { $("menu").close(); S.mode = "heat"; render(); fitEdges([...map.heat.keys()]); };
@@ -926,7 +1040,11 @@ async function main() {
   $("updateLater").onclick = () => {
     try { sessionStorage.setItem("updateDismissed", pendingUpdate); } catch {}
     $("updateToast").hidden = true;
+    showOffer();
   };
+  $("syncGet").onclick = getOffered;
+  $("syncLater").onclick = () => { declined = offerKey(); showOffer(); };
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncNow(false); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForUpdate(); });
   setInterval(() => { if (document.visibilityState === "visible") checkForUpdate(); }, UPDATE_EVERY_MS);
   checkForUpdate();
@@ -952,5 +1070,6 @@ async function main() {
     S.imagery = (await Store.get("imagery")) || null;
   }
   load();
+  syncNow(false);
 }
 main();
