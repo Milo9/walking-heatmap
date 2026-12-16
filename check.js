@@ -165,6 +165,41 @@ function screenSize() {
 }
 window.addEventListener("resize", screenSize);
 
+// --- 6. home sync trial: a dummy file down and a few bytes up, to the one server the user typed in ---
+async function sha256(buf) {
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function syncTest() {
+  const addr = $("syncAddr").value.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, ""), code = $("syncCode").value.trim();
+  if (!/^[a-z0-9.-]+(:\d+)?$/i.test(addr) || !code) return set("sync", "sync", `${BAD} Type the address and the passcode first`);
+  await put("syncTrial", { addr, code });
+  set("sync", "sync", `${WAIT} Connecting…`);
+  const t0 = performance.now();
+  const call = async (opts) => {
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 20000);
+    try {
+      const r = await fetch(`https://${addr}/api/test`, { cache: "no-store", signal: stop.signal, ...opts, headers: { "X-Passcode": code } });
+      if (r.status === 401) throw new Error("the server answered, but the passcode is wrong");
+      if (!r.ok) throw new Error(`the server answered ${r.status}`);
+      return { sha: r.headers.get("X-Sha256"), body: await r.arrayBuffer() };
+    } finally { clearTimeout(timer); }
+  };
+  try {
+    const down = await call({});
+    if (await sha256(down.body) !== down.sha) throw new Error("the file arrived damaged");
+    const up = new TextEncoder().encode("sync test " + Date.now());
+    const back = JSON.parse(new TextDecoder().decode((await call({ method: "POST", body: up })).body));
+    if (back.sha256 !== await sha256(up)) throw new Error("the sent data arrived damaged");
+    set("sync", "sync", `${OK} Works both ways: ${(down.body.byteLength / 1e6).toFixed(2)} MB received whole, test data sent, ` +
+      `${Math.round(performance.now() - t0)} ms`);
+  } catch (e) {
+    set("sync", "sync", `${BAD} ${e.name === "AbortError" ? "No answer in 20 s" : e.name === "TypeError" ?
+      "No connection (Wi-Fi, address, or the certificate isn't trusted yet)" : e.message}`);
+  }
+}
+$("syncTest").addEventListener("click", syncTest);
+get("syncTrial").then((s) => { if (s) { $("syncAddr").value = s.addr; $("syncCode").value = s.code; } }).catch(() => {});
+
 $("copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("out").textContent); $("copied").textContent = `${OK} Copied`; }
   catch { $("copied").textContent = "Select the text above and copy it by hand."; }

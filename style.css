@@ -10,6 +10,8 @@ button, .btn { font: inherit; font-weight: 600; background: #eee; color: #111; b
   padding: .65rem 1rem; margin: .3rem .4rem .3rem 0; display: inline-block; text-decoration: none; }
 button.secondary, .btn.secondary { background: transparent; color: #eee; border: 2px solid #eee; }
 .status { font-weight: 700; }
+input.text { font: inherit; width: 100%; box-sizing: border-box; padding: .55rem .7rem; border-radius: 10px;
+  border: 2px solid #8b93a5; background: #111; color: #eee; }
 .small { font-size: .85rem; opacity: .8; }
 pre { white-space: pre-wrap; font-size: .8rem; background: #111; padding: .6rem; border-radius: 8px; }
 

@@ -52,6 +52,17 @@
   </div>
 
   <div class="card">
+    <h2>6. Home sync (trial)</h2>
+    <p class="small">Type the address and passcode of your own sync server. They stay on this phone. Only test data is sent.</p>
+    <p><input id="syncAddr" class="text" type="text" inputmode="url" placeholder="name.local:8786" aria-label="Server address"
+      autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></p>
+    <p><input id="syncCode" class="text" type="text" placeholder="passcode" aria-label="Passcode"
+      autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></p>
+    <button id="syncTest">Test the connection</button>
+    <p id="sync" class="status">○ Not tried</p>
+  </div>
+
+  <div class="card">
     <h2>Results</h2>
     <pre id="out"></pre>
     <button id="copy">Copy results</button>
