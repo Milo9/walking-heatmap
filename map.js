@@ -70,6 +70,10 @@
 
     setGraph(g, base) {
       this.g = g;
+      for (const e of g.edges) {          // boxes, so streets off screen are skipped when drawing
+        const xs = e.xy.filter((_, i) => i % 2 === 0), ys = e.xy.filter((_, i) => i % 2);
+        e.box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      }
       this.base = Basemap.decode(base);
       this.runs = Basemap.labelRuns(g);
       this.fitRadius(1400);
@@ -140,20 +144,20 @@
       if (!g) return;
       ctx.lineCap = "round"; ctx.lineJoin = "round";
       const zoom = Math.max(0.6, Math.min(2, this.view.scale / 0.35));
-      const photos = this.photosOn();
+      const photos = this.photosOn(), vis = this._visible();
       if (photos) this._drawPhotos();
       else if (this.base && this.layer !== "plain") this._drawBase();
 
       if (photos) {                       // over photos, a dark casing keeps the thin "not yet" lines readable
         ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
         for (const e of g.edges) {
-          if (this.heat.has(e.id)) continue;
+          if (this.heat.has(e.id) || !vis(e.box)) continue;
           ctx.lineWidth = (e.cls === "main" ? 2.2 : e.cls === "path" ? 1 : 1.5) * zoom + 2.5;
           this._path(e.xy); ctx.stroke();
         }
       }
       for (const e of g.edges) {          // streets not walked: thin grey; paths dashed
-        if (this.heat.has(e.id)) continue;
+        if (this.heat.has(e.id) || !vis(e.box)) continue;
         ctx.strokeStyle = photos ? (e.cls === "main" ? "#b9c0cc" : "#99a1ae") : e.cls === "main" ? "#6b7385" : "#4a5162";
         ctx.lineWidth = (e.cls === "main" ? 2.2 : e.cls === "path" ? 1 : 1.5) * zoom;
         ctx.setLineDash(e.cls === "path" ? [3 * zoom, 4 * zoom] : []);
@@ -389,16 +393,18 @@
     _bind() {
       const c = this.c;
       let start = null, moved = false, pinch = null;
+      // Whenever a finger lands or lifts, the gesture restarts from the fingers still down and the view as it is now.
+      const anchor = () => {
+        const p = [...this.pointers.values()];
+        start = p.length === 1 ? { x: p[0][0], y: p[0][1], cx: this.view.cx, cy: this.view.cy } : null;
+        pinch = p.length === 2 ? { d: Math.max(1, Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1])), scale: this.view.scale,
+          mid: this.toWorld((p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2) } : null;
+      };
       c.addEventListener("pointerdown", (e) => {
         c.setPointerCapture(e.pointerId);
         this.pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
-        moved = false;
-        start = { x: e.offsetX, y: e.offsetY, cx: this.view.cx, cy: this.view.cy };
-        if (this.pointers.size === 2) {
-          const [a, b] = [...this.pointers.values()];
-          pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), scale: this.view.scale,
-            mid: this.toWorld((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) };
-        }
+        moved = this.pointers.size > 1;      // two fingers are never a tap
+        anchor();
       });
       c.addEventListener("pointermove", (e) => {
         if (!this.pointers.has(e.pointerId)) return;
@@ -421,9 +427,8 @@
       });
       const end = (e) => {
         this.pointers.delete(e.pointerId);
-        if (this.pointers.size < 2) pinch = null;
+        anchor();
         if (!moved && this.pointers.size === 0 && this.onTap) this.onTap(...this.toWorld(e.offsetX, e.offsetY));
-        if (this.pointers.size === 0) start = null;
       };
       c.addEventListener("pointerup", end);
       c.addEventListener("pointercancel", (e) => { moved = true; end(e); });

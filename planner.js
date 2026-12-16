@@ -183,6 +183,15 @@
     });
   }
 
+  // Walk length setting, in minutes at PACE_MPS. stepLength: the next 5-minute mark up (dir 1) or down (-1).
+  const LENGTH_MIN = 20, LENGTH_MAX = 90;
+  const metresFor = (minutes) => minutes * 60 * PACE_MPS;
+  const minutesFor = (m) => Math.round(m / PACE_MPS / 60);
+  function stepLength(minutes, dir) {
+    const next = dir > 0 ? (Math.floor(minutes / 5) + 1) * 5 : (Math.ceil(minutes / 5) - 1) * 5;
+    return Math.min(LENGTH_MAX, Math.max(LENGTH_MIN, next));
+  }
+
   // Plan a loop from home. opts: { target, tol, walks, now, seed, tries, avoid: [edgeSet] }
   function plan(g, opts) {
     const target = opts.target, tol = opts.tol ?? 0.1;
@@ -466,12 +475,13 @@
   }
 
   // Coverage of side streets: metres walked since `sinceMs` out of all side-street metres.
-  function coverage(g, walks, sinceMs) {
+  // Only streets with both ends within withinM of home count (all by default).
+  function coverage(g, walks, sinceMs, withinM = Infinity) {
     const walked = new Set();
     for (const w of walks) if (Date.parse(w.date) >= sinceMs) w.edges.forEach((id) => walked.add(id));
     let total = 0, done = 0;
     for (const e of g.edges) {
-      if (e.cls !== "side") continue;
+      if (e.cls !== "side" || g.dist[e.a] > withinM || g.dist[e.b] > withinM) continue;
       total += e.m;
       if (walked.has(e.id)) done += e.m;
     }
@@ -592,7 +602,8 @@
   }
 
   const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, splitStep, scoreRoute,
-    edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng, PACE_MPS, NEAR_HOME_M };
+    edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng,
+    metresFor, minutesFor, stepLength, LENGTH_MIN, LENGTH_MAX, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;
 })(this);

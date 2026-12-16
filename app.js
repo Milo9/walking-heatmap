@@ -5,7 +5,8 @@ const $ = (id) => document.getElementById(id);
 const S = { seed: null, imagery: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
-const BUILD = 23;   // kept equal to version.json by ship
+const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
+const BUILD = 24;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -61,11 +62,39 @@ function heatMap(sinceMs = 0) {
 }
 
 // ---------- planning ----------
+// The walk length: the usual one from the seed, until another is picked (kept as minutes, saved).
+const targetM = () => (S.meta.walkMin ? Planner.metresFor(S.meta.walkMin) : S.seed.target_m);
+function setLength(minutes) {          // null: back to the usual length
+  const tour = !!(S.plan && S.plan.visited);
+  if (minutes) S.meta.walkMin = minutes; else delete S.meta.walkMin;
+  delete S.meta.plan;                  // tonight's loop had the old length
+  S.avoid = [];
+  if (tour) makeTour(false);
+  if (!tour || !S.plan) makePlan(false);
+  saveMeta();
+  render();
+  map.fitPoints(planPoints());
+}
+function lengthRow() {
+  const min = Planner.minutesFor(targetM());
+  return `<div id="lenRow" class="row tight len"${S.lenOpen ? "" : " hidden"}>
+    <button id="lenLess" class="secondary" aria-label="Shorter"${min <= Planner.LENGTH_MIN ? " disabled" : ""}>−</button>
+    <span>about <b>${min} min</b><br>${km(targetM())}</span>
+    <button id="lenMore" class="secondary" aria-label="Longer"${min >= Planner.LENGTH_MAX ? " disabled" : ""}>＋</button>
+    <button id="lenUsual" class="secondary"${S.meta.walkMin ? "" : " disabled"}>${S.meta.walkMin ? "" : "✔ "}Usual</button></div>`;
+}
+function lengthControls() {
+  const min = Planner.minutesFor(targetM());
+  $("lenBtn").onclick = () => { S.lenOpen = !S.lenOpen; $("lenRow").hidden = !S.lenOpen; };
+  $("lenLess").onclick = () => setLength(Planner.stepLength(min, -1));
+  $("lenMore").onclick = () => setLength(Planner.stepLength(min, 1));
+  $("lenUsual").onclick = () => setLength(null);
+}
 function makePlan(another) {
   if (another && S.plan) S.avoid.push(S.plan.edgeSet);
   const walks = Planner.walksToIds(S.g, liveWalks());
   const seed = (Date.now() & 0xffff) + S.avoid.length * 7919;
-  S.plan = Planner.plan(S.g, { target: S.seed.target_m, walks, seed, avoid: S.avoid });
+  S.plan = Planner.plan(S.g, { target: targetM(), walks, seed, avoid: S.avoid });
   if (S.plan) {
     S.meta.plan = { day: todayKey(), steps: S.plan.steps.map((s) => [S.g.edges[s.e].key, s.from, s.to]) };
     saveMeta();
@@ -91,8 +120,8 @@ const pinNodes = () => livePins().map((p) => Planner.nodeNear(S.g, ...pinLocal(p
 
 // Lights tour through the pinned displays, padded with new streets when short; each "Longer" tap allows 25% more distance.
 function makeTour(longer) {
-  S.tourCap = longer ? S.tourCap * 1.25 : S.seed.target_m * 1.1;
-  S.plan = Planner.tour(S.g, pinNodes(), { maxM: S.tourCap, padTo: S.seed.target_m, seed: Date.now() & 0xffff,
+  S.tourCap = longer ? S.tourCap * 1.25 : targetM() * 1.1;
+  S.plan = Planner.tour(S.g, pinNodes(), { maxM: S.tourCap, padTo: targetM(), seed: Date.now() & 0xffff,
     walks: Planner.walksToIds(S.g, liveWalks()) });
   if (S.plan) S.meta.plan = { day: todayKey(), steps: S.plan.steps.map((s) => [S.g.edges[s.e].key, s.from, s.to]), tour: { cap: S.tourCap } };
   saveMeta();
@@ -145,10 +174,14 @@ function render() {
         <button id="showTurns" class="secondary">☰ Turns</button></div>
       <div class="row tight">${isTour
         ? `<button id="newStreets" class="secondary">↻ New streets</button>${p.skipped.length ? `<button id="longer" class="secondary">＋ Longer</button>` : ""}`
-        : `<button id="another" class="secondary">↻ Another one</button>${nPins ? `<button id="tour" class="secondary">★ Lights tour</button>` : ""}`}</div>
+        : `<button id="another" class="secondary">↻ Another one</button>${nPins ? `<button id="tour" class="secondary">★ Lights tour</button>` : ""}`}
+        <button id="lenBtn" class="secondary">⏱ Length</button></div>
+      ${lengthRow()}
       <ol id="turnList" class="turns" hidden>${p.turns.map((t) => `<li>${t.text}</li>`).join("")}</ol>
       ${nudge ? `<p class="nudge">⚠ ${nudge} walk${nudge > 1 ? "s" : ""} not backed up yet. <button id="backup2" class="link">Back up now</button></p>` : ""}`
-      : `<h2>No loop found</h2><p>Try again, or check the seed file.</p><button id="another">↻ Try again</button>`;
+      : `<h2>No loop found</h2><p>Try again, or pick another length.</p>
+      <div class="row tight"><button id="another">↻ Try again</button><button id="lenBtn" class="secondary">⏱ Length</button></div>${lengthRow()}`;
+    lengthControls();
     if (!p) S.tourCap = 0;
     if ($("another")) $("another").onclick = () => { makePlan(true); render(); map.fitPoints(planPoints()); };
     if ($("tour")) $("tour").onclick = () => { makeTour(false); render(); map.fitPoints(planPoints()); if (!S.plan) toast("No pinned display is in reach"); };
@@ -242,11 +275,11 @@ function render() {
     const since = heatSince();
     const walks = Planner.walksToIds(S.g, liveWalks());
     const n = walks.filter((w) => Date.parse(w.date) >= since).length;
-    const c = Planner.coverage(S.g, walks, since);
+    const c = Planner.coverage(S.g, walks, since, COVER_M);
     const pick = (key, label) => `<button id="heat-${key}" class="${heatRange() === key ? "" : "secondary"}">${heatRange() === key ? "✔ " : ""}${label}</button>`;
     sheet.innerHTML = `<h2>◐ Heatmap</h2>
       <div class="row">${pick("7", "7 days")}${pick("90", "90 days")}${pick("all", "All")}</div>
-      <p>${n} walk${n === 1 ? "" : "s"}. Side streets walked: ${Math.round(c.share * 100)}% (${km(c.done)} of ${km(c.total)}).</p>
+      <p>${n} walk${n === 1 ? "" : "s"}. Side streets walked within ${COVER_M / 1000} km of home: ${Math.round(c.share * 100)}% (${km(c.done)} of ${km(c.total)}).</p>
       <p class="small">Brighter and thicker = walked more often. Tonight's map shows the same range; plans still use every walk.</p>
       <div class="row"><button id="heatDone" class="secondary">✔ Done</button></div>`;
     for (const key of ["7", "90", "all"]) $(`heat-${key}`).onclick = () => { S.meta.heatRange = key; saveMeta(); render(); };
@@ -699,10 +732,10 @@ function openMenu() {
   if (S.g) {
     const walks = Planner.walksToIds(S.g, liveWalks());
     const now = Date.now();
-    const c = (since) => Planner.coverage(S.g, walks, since);
+    const c = (since) => Planner.coverage(S.g, walks, since, COVER_M);
     const all = c(0), week = c(now - 7 * DAY), season = c(now - 90 * DAY);
     const pct = (x) => Math.round(x.share * 100) + "%";
-    stats = `Side streets walked: last 7 days ${pct(week)}, last 90 days ${pct(season)}, ever ${pct(all)} (${km(all.done)} of ${km(all.total)}).<br>`;
+    stats = `Side streets walked within ${COVER_M / 1000} km of home: last 7 days ${pct(week)}, last 90 days ${pct(season)}, ever ${pct(all)} (${km(all.done)} of ${km(all.total)}).<br>`;
   }
   // Most used first: the layer switch, then screens; files, settings and rare items below; stats last.
   $("menuBody").innerHTML = `
@@ -864,7 +897,19 @@ async function demoImagery(seed) {
     levels: [{ w: 1024, h: 1024, mx: mpp, my: mpp }, { w: 512, h: 512, mx: 2 * mpp, my: 2 * mpp }], tiles };
 }
 
+// Some iPhone versions report an installed full-screen app as shorter than the screen by the height of the clock
+// strip, which leaves an unused band at the bottom. When exactly that gap is seen, use the screen's own height.
+function fillScreen() {
+  const portrait = window.innerHeight >= window.innerWidth;
+  const inset = parseFloat(getComputedStyle($("insetProbe")).paddingTop) || 0;
+  const gap = screen.height - window.innerHeight;
+  const short = navigator.standalone === true && portrait && inset > 0 && Math.abs(gap - inset) <= 3;
+  document.body.style.height = short ? `${screen.height}px` : "";
+}
+
 async function main() {
+  fillScreen();
+  window.addEventListener("resize", fillScreen);
   map = new MapView($("map"), onMapTap);
   $("menuBtn").onclick = openMenu;
   $("legend").onclick = () => { S.meta.keyFolded = !S.meta.keyFolded; saveMeta(); $("legend").classList.toggle("folded", S.meta.keyFolded); };

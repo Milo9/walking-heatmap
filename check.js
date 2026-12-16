@@ -148,6 +148,23 @@ $("share").addEventListener("click", async () => {
   }
 });
 
+// --- 5. screen: does the page get the whole screen? ---
+function screenSize() {
+  const probe = (css, prop) => {
+    const d = document.createElement("div");
+    d.style.cssText = `position:absolute;visibility:hidden;${css}`;
+    document.body.appendChild(d);
+    const v = Math.round(parseFloat(getComputedStyle(d)[prop]) || 0);
+    d.remove();
+    return v;
+  };
+  set("screen", "screen", `Screen ${screen.width}×${screen.height}, page ${window.innerWidth}×${window.innerHeight}, ` +
+    `100vh ${probe("height:100vh", "height")}, 100dvh ${probe("height:100dvh", "height")}, ` +
+    `top inset ${probe("padding-top:env(safe-area-inset-top)", "paddingTop")}, ` +
+    `bottom inset ${probe("padding-bottom:env(safe-area-inset-bottom)", "paddingBottom")}`);
+}
+window.addEventListener("resize", screenSize);
+
 $("copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("out").textContent); $("copied").textContent = `${OK} Copied`; }
   catch { $("copied").textContent = "Select the text above and copy it by hand."; }
@@ -156,3 +173,4 @@ $("gpsStart").addEventListener("click", gpsStart);
 $("gpsStop").addEventListener("click", gpsStop);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 storage();
+screenSize();

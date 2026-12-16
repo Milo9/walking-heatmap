@@ -35,7 +35,9 @@ button.float { position: absolute; margin: 0; background: rgba(24, 28, 36, .82);
 .lg-plan { border-top: 3px dashed #101318; outline: 3px solid #fff; }
 .lg-heat { border-top: 5px solid rgb(255, 196, 110); }
 .lg-new { border-top: 1.5px solid #6b7385; }
-#sheet { background: #232836; border-radius: 16px 16px 0 0; padding: .6rem .8rem max(.6rem, env(safe-area-inset-bottom)); }
+#sheet { background: #232836; border-radius: 16px 16px 0 0; padding: .6rem .8rem .6rem;
+  padding-bottom: max(.6rem, calc(env(safe-area-inset-bottom) - 14px)); }   /* just clear of the home bar */
+#insetProbe { position: absolute; visibility: hidden; padding-top: env(safe-area-inset-top); }
 #sheet h2 { font-size: 1.05rem; margin: 0 0 .2rem; }
 #sheet p { margin: .2rem 0; }
 #sheet .fold { cursor: pointer; }
@@ -45,6 +47,10 @@ button.float { position: absolute; margin: 0; background: rgba(24, 28, 36, .82);
 .row.tight { gap: .3rem; flex-wrap: nowrap; }
 .row.tight button { padding: .55rem .3rem; font-size: .9rem; white-space: nowrap; min-height: 44px; }
 .row { display: flex; flex-wrap: wrap; gap: .4rem; }
+.row[hidden] { display: none; }
+.len { align-items: center; }
+.len span { flex: 1.6; text-align: center; font-size: .9rem; line-height: 1.25; }
+button:disabled { opacity: .45; }
 .row button { flex: 1; margin: .25rem 0; }
 .swatches { display: flex; flex-wrap: wrap; gap: .35rem; margin: .2rem 0 .6rem; }
 .swatches button, .swatches .btn { flex: 1 0 28%; margin: 0; padding: .45rem .4rem; font-size: .85rem; display: flex; align-items: center; gap: .35rem; justify-content: center; position: relative; }
