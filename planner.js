@@ -254,17 +254,68 @@
     return s.from === e.a ? pts : pts.reverse();
   }
 
-  // A step's polyline cut at the point nearest (x, y): [walked part, part still ahead], both oriented like the step.
-  function splitStep(g, s, x, y) {
-    const pts = stepPoints(g, s);
-    let best = Infinity, at = null, seg = 0;
-    for (let i = 0; i + 1 < pts.length; i++) {
-      const [ax, ay] = pts[i], [bx, by] = pts[i + 1], dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
-      const t = L ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L)) : 0;
-      const p = [ax + t * dx, ay + t * dy], d = Math.hypot(x - p[0], y - p[1]);
-      if (d < best) { best = d; at = p; seg = i; }
+  // A saved route's edges as steps again, chained corner to corner from home. Corner numbers change with every new map
+  // file, so a saved route never relies on them. null when the streets don't join up into a loop from home.
+  function chainSteps(g, ids) {
+    const steps = [];
+    let at = g.home;
+    for (const id of ids) {
+      const e = g.edges[id];
+      if (!e || (e.a !== at && e.b !== at)) return null;
+      const to = e.a === at ? e.b : e.a;
+      steps.push({ e: id, from: at, to });
+      at = to;
     }
-    return [[...pts.slice(0, seg + 1), at], [at, ...pts.slice(seg + 1)]];
+    return steps.length && at === g.home ? steps : null;
+  }
+
+  // A step's polyline cut m metres from its start: [walked part, part still ahead], both oriented like the step.
+  function cutStep(g, s, m) {
+    const pts = stepPoints(g, s);
+    let run = 0;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [ax, ay] = pts[i], [bx, by] = pts[i + 1], len = Math.hypot(bx - ax, by - ay);
+      if (run + len >= m) {
+        const t = len ? Math.max(0, (m - run) / len) : 0, at = [ax + t * (bx - ax), ay + t * (by - ay)];
+        return [[...pts.slice(0, i + 1), at], [at, ...pts.slice(i + 1)]];
+      }
+      run += len;
+    }
+    const end = pts[pts.length - 1];
+    return [pts, [end, end]];
+  }
+
+  // Where a walker at (x, y) is on the route, given where they were: { step, m: metres into that step }. Never goes back.
+  // Looks AHEAD_M along the route for the nearest point; distance ahead costs a little, so an out-and-back stretch or
+  // a crossing doesn't skip ahead. Failing that, picks the route up at the first later step within REJOIN_M.
+  // null: off the route.
+  const ON_ROUTE_M = 40, REJOIN_M = 25, AHEAD_M = 150, AHEAD_COST = 0.1;
+  function follow(g, steps, prev, x, y) {
+    const nearest = (i, from, cost) => {     // the cheapest point of step i at or after `from` metres
+      const pts = stepPoints(g, steps[i]);
+      let best = null, run = 0;
+      for (let k = 0; k + 1 < pts.length; k++) {
+        const [ax, ay] = pts[k], dx = pts[k + 1][0] - ax, dy = pts[k + 1][1] - ay, len = Math.hypot(dx, dy);
+        if (len && run + len >= from - 1e-6) {
+          const t = Math.min(1, Math.max(0, (from - run) / len, ((x - ax) * dx + (y - ay) * dy) / (len * len)));
+          const d = Math.hypot(x - ax - t * dx, y - ay - t * dy), m = run + t * len, c = d + cost * (m - from);
+          if (!best || c < best.c) best = { step: i, m, d, c };
+        }
+        run += len;
+      }
+      return { best, len: run };
+    };
+    let hit = null, gone = 0;
+    for (let i = prev.step; i < steps.length && gone <= AHEAD_M; i++) {
+      const from = i === prev.step ? prev.m : 0, { best, len } = nearest(i, from, AHEAD_COST);
+      if (best && best.d < ON_ROUTE_M && (!hit || best.c + AHEAD_COST * gone < hit.c)) hit = { ...best, c: best.c + AHEAD_COST * gone };
+      gone += len - from;
+    }
+    for (let i = prev.step + 1; !hit && i < steps.length; i++) {
+      const { best } = nearest(i, 0, 0);
+      if (best && best.d < REJOIN_M) hit = best;
+    }
+    return hit && { step: hit.step, m: hit.m };
   }
 
   function bearing(p, q) { return Math.atan2(q[0] - p[0], q[1] - p[1]) * 180 / Math.PI; }
@@ -293,11 +344,11 @@
   const GLYPHS = { left: "↰", right: "↱", "bear-left": "↖", "bear-right": "↗", back: "↶", straight: "↑" };
   function turnGlyph(dir) { return GLYPHS[dir] || "↑"; }
 
-  // Metres along the route from the walker's point `at` on step `progress` to the start of step `toStep`
-  // (where a turn is). null when the walker is off the route (at is null).
-  function routeMetresTo(g, steps, progress, at, toStep) {
-    if (!at || toStep <= progress) return at ? 0 : null;
-    const ahead = splitStep(g, steps[progress], at[0], at[1])[1];
+  // Metres along the route from `into` metres into step `progress` to the start of step `toStep` (where a turn is).
+  // null when the walker is off the route (into is null).
+  function routeMetresTo(g, steps, progress, into, toStep) {
+    if (into === null || toStep <= progress) return into === null ? null : 0;
+    const ahead = cutStep(g, steps[progress], into)[1];
     let m = 0;
     for (let i = 1; i < ahead.length; i++) m += Math.hypot(ahead[i][0] - ahead[i - 1][0], ahead[i][1] - ahead[i - 1][1]);
     for (let i = progress + 1; i < toStep; i++) m += g.edges[steps[i].e].m;
@@ -601,7 +652,7 @@
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, splitStep, scoreRoute,
+  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, chainSteps, cutStep, follow, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng,
     metresFor, minutesFor, stepLength, LENGTH_MIN, LENGTH_MAX, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

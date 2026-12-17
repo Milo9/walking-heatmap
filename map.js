@@ -37,6 +37,9 @@
     return ctx.createPattern(t, "repeat");
   }
 
+  const AIM_SLACK = 6;          // degrees
+  const angleTo = (from, to) => ((to - from + 540) % 360) - 180;   // the short way round
+
   class MapView {
     constructor(canvas, onTap) {
       this.c = canvas;
@@ -45,7 +48,7 @@
       this.g = null;
       this.heat = new Map();
       this.plan = null;
-      this.done = null;               // while walking: { step, at } of the walker on the plan
+      this.done = null;               // while walking: { step, m: metres into it } of the walker on the plan
       this.track = [];
       this.trailColour = "#4da3ff";
       this.pos = null;
@@ -53,6 +56,9 @@
       this.highlight = new Set();
       this.pins = [];
       this.view = { cx: 0, cy: 0, scale: 0.3 };
+      this.rot = 0;                   // the bearing at the top of the screen: 0 = north up
+      this.aimAt = null;              // the bearing the map is turning to, or null
+      this.onTurn = null;             // called with the bearing whenever it changes
       this.follow = false;
       this.pointers = new Map();
       this.base = null;               // decoded background map, or null
@@ -117,13 +123,60 @@
       this.draw();
     }
 
+    get rot() { return this._rot; }
+    set rot(deg) {
+      this._rot = deg;
+      this._cos = Math.cos(deg * Math.PI / 180); this._sin = Math.sin(deg * Math.PI / 180);
+      if (this.onTurn) this.onTurn(deg);
+    }
+
     toScreen(x, y) {
-      const { cx, cy, scale } = this.view;
-      return [(x - cx) * scale + this.c.clientWidth / 2, this.c.clientHeight / 2 - (y - cy) * scale];
+      const { cx, cy, scale } = this.view, dx = (x - cx) * scale, dy = (cy - y) * scale;
+      return [this.c.clientWidth / 2 + dx * this._cos + dy * this._sin, this.c.clientHeight / 2 - dx * this._sin + dy * this._cos];
     }
     toWorld(sx, sy) {
-      const { cx, cy, scale } = this.view;
-      return [(sx - this.c.clientWidth / 2) / scale + cx, cy - (sy - this.c.clientHeight / 2) / scale];
+      const { cx, cy, scale } = this.view, [dx, dy] = this._unturn(sx - this.c.clientWidth / 2, sy - this.c.clientHeight / 2);
+      return [cx + dx / scale, cy - dy / scale];
+    }
+    _unturn(u, v) { return [u * this._cos - v * this._sin, u * this._sin + v * this._cos]; }   // screen offset → north-up offset
+
+    // Turns the map smoothly until bearing `deg` is at the top. Small changes are ignored (a phone in the hand sways)
+    // unless exact is set.
+    aim(deg, exact) {
+      if (!exact && this.aimAt !== null && Math.abs(angleTo(this.aimAt, deg)) < AIM_SLACK) return;
+      this.aimAt = deg;
+      this._spin();
+    }
+    level() { this.aimAt = null; this.rot = 0; }        // north up at once
+    _spin() {
+      if (this._spinning) return;
+      this._spinning = true;
+      const step = () => {
+        this._spinning = false;
+        if (this.aimAt === null || this.pointers.size) return;       // a finger is moving the map: go on when it lifts
+        const d = angleTo(this.rot, this.aimAt), last = Math.abs(d) < 0.5;
+        this._turnTo(last ? this.aimAt : (this.rot + d * 0.18 + 360) % 360);
+        this.requestDraw();
+        if (!last) this._spin();
+      };
+      requestAnimationFrame(step);
+    }
+    // Turns about the walker's dot when it's on screen, else about the middle.
+    _turnTo(deg) {
+      const W = this.c.clientWidth, H = this.c.clientHeight;
+      let p = this.pos ? this.toScreen(this.pos.x, this.pos.y) : [W / 2, H / 2];
+      if (p[0] < 0 || p[1] < 0 || p[0] > W || p[1] > H) p = [W / 2, H / 2];
+      const [x0, y0] = this.toWorld(...p);
+      this.rot = deg;
+      const [x1, y1] = this.toWorld(...p);
+      this.view.cx += x0 - x1; this.view.cy += y0 - y1;
+    }
+
+    // The world box around the screen grown by `pad` px (all four corners: the map may be turned).
+    _worldBox(pad) {
+      const W = this.c.clientWidth + pad, H = this.c.clientHeight + pad;
+      const c = [[-pad, -pad], [W, -pad], [-pad, H], [W, H]].map((p) => this.toWorld(...p)), xs = c.map((p) => p[0]), ys = c.map((p) => p[1]);
+      return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
     }
 
     _path(xy) {
@@ -181,13 +234,15 @@
         const k = this.done ? this.done.step : -1, behind = [], ahead = [];
         this.plan.steps.forEach((s, i) => {
           if (i < k) behind.push(this.g.edges[s.e].xy);
-          else if (i === k && this.done.at) {
-            const [b, a] = Planner.splitStep(g, s, ...this.done.at);
+          else if (i === k) {
+            const [b, a] = Planner.cutStep(g, s, this.done.m);
             behind.push(b.flat()); ahead.push(a.flat());
           } else ahead.push(g.edges[s.e].xy);
         });
         ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 2.5 * zoom;
-        for (const xy of behind) this._path(xy), ctx.stroke();
+        ctx.beginPath();                   // one stroke, so joints don't show as brighter dots
+        for (const xy of behind) this._ringPath(xy, false);
+        ctx.stroke();
         for (const [style, width, dash] of [["#ffffff", 8, []], ["#101318", 3, [9, 7]]]) {
           ctx.strokeStyle = style; ctx.lineWidth = width * zoom; ctx.setLineDash(dash.map((d) => d * zoom));
           for (const xy of ahead) this._path(xy), ctx.stroke();
@@ -215,7 +270,7 @@
         const [px, py] = this.toScreen(this.pos.x, this.pos.y);
         ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.arc(px, py, Math.max(10, this.pos.acc * this.view.scale), 0, 2 * Math.PI); ctx.stroke();
-        if (this.heading !== null) this._facing(px, py, this.heading);
+        if (this.heading !== null) this._facing(px, py, this.heading - this.rot);
         ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(px, py, 9, 0, 2 * Math.PI); ctx.fill();
         ctx.fillStyle = "#101318"; ctx.beginPath(); ctx.arc(px, py, 5, 0, 2 * Math.PI); ctx.fill();
       }
@@ -224,17 +279,20 @@
     // Aerial photos: the smallest level under everything (always ready), the sharp level on top as tiles decode.
     _drawPhotos() {
       const ctx = this.ctx, im = this.imagery, W = this.c.clientWidth, H = this.c.clientHeight;
-      const [x0, y1] = this.toWorld(0, 0), [x1, y0] = this.toWorld(W, H), box = [x0, y0, x1, y1];
+      const { cx, cy, scale } = this.view, box = this._worldBox(0), lap = this.rot ? 0.5 : 0;   // turned tiles overlap a little: no seams
+      ctx.save();
+      ctx.translate(W / 2, H / 2); ctx.rotate(-this.rot * Math.PI / 180); ctx.translate(-W / 2, -H / 2);
       const top = im.levels.length - 1, z = Imagery.levelFor(im, this.view.scale * (window.devicePixelRatio || 1));
       for (const lv of z === top ? [top] : [top, z]) {
         for (const t of Imagery.tilesIn(im, lv, box)) {
           const bmp = this._photo(t.key, lv === top);
           if (!bmp) continue;
-          const [sx0, sy0] = this.toScreen(t.rect[0], t.rect[3]), [sx1, sy1] = this.toScreen(t.rect[2], t.rect[1]);
-          const l = Math.floor(sx0), tp = Math.floor(sy0);       // whole pixels: no hairline seams between tiles
-          ctx.drawImage(bmp, l, tp, Math.ceil(sx1) - l, Math.ceil(sy1) - tp);
+          const px = (x) => (x - cx) * scale + W / 2, py = (y) => (cy - y) * scale + H / 2;     // north-up; the canvas is turned
+          const l = Math.floor(px(t.rect[0])) - lap, tp = Math.floor(py(t.rect[3])) - lap;       // whole pixels: no hairline seams between tiles
+          ctx.drawImage(bmp, l, tp, Math.ceil(px(t.rect[2])) + lap - l, Math.ceil(py(t.rect[1])) + lap - tp);
         }
       }
+      ctx.restore();
       ctx.fillStyle = PHOTO_VEIL;
       ctx.fillRect(0, 0, W, H);
     }
@@ -260,14 +318,15 @@
     }
 
     _visible() {                           // the world box on screen, with a margin
-      const [x0, y1] = this.toWorld(-20, -20), [x1, y0] = this.toWorld(this.c.clientWidth + 20, this.c.clientHeight + 20);
+      const [x0, y0, x1, y1] = this._worldBox(20);
       return (b) => b[2] >= x0 && b[0] <= x1 && b[3] >= y0 && b[1] <= y1;
     }
 
     _ringPath(xy, close) {                 // adds to the current path
       const ctx = this.ctx, { cx, cy, scale } = this.view, w2 = this.c.clientWidth / 2, h2 = this.c.clientHeight / 2;
+      const c = this._cos * scale, s = this._sin * scale;      // toScreen, inlined for speed
       for (let i = 0; i < xy.length; i += 2) {
-        const sx = (xy[i] - cx) * scale + w2, sy = h2 - (xy[i + 1] - cy) * scale;
+        const dx = xy[i] - cx, dy = cy - xy[i + 1], sx = w2 + dx * c + dy * s, sy = h2 - dx * s + dy * c;
         if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
       }
       if (close) ctx.closePath();
@@ -325,15 +384,18 @@
       ctx.font = `600 ${L.size}px system-ui, sans-serif`;
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       const placed = [], W = this.c.clientWidth, H = this.c.clientHeight;
-      const [x0, y1] = this.toWorld(8, 8), [x1, y0] = this.toWorld(W - 8, H - 8), view = [x0, y0, x1, y1];
+      // Names are placed in metres from the middle of the screen, turned with the map, so they always read upright.
+      const { cx, cy } = this.view, hw = (W / 2 - 8) / scale, hh = (H / 2 - 8) / scale, view = [-hw, -hh, hw, hh];
+      const turned = (x, y) => [(x - cx) * this._cos - (y - cy) * this._sin, (x - cx) * this._sin + (y - cy) * this._cos];
       const busy = this._busy(W, H), h = L.size + 4;
       for (const r of runs) {
         const w = ctx.measureText(r.name).width;
         let spot = null;
         for (const whole of r.segs) {      // the first spot on screen clear of the route, footprints and other names
-          const seg = Basemap.clipSeg(whole, view);
+          const [ax, ay] = turned(whole.ax, whole.ay), [bx, by] = turned(whole.bx, whole.by);
+          const seg = Basemap.clipSeg({ ax, ay, bx, by }, view);
           for (const sp of seg ? Basemap.labelSpots(seg, w, scale) : []) {
-            const [sx, sy] = this.toScreen(sp.x, sp.y);
+            const sx = W / 2 + sp.x * scale, sy = H / 2 - sp.y * scale;
             if (busy.hitsBox(sx, sy, w + 4, h, -sp.ang)) continue;
             const c = Math.abs(Math.cos(sp.ang)), s = Math.abs(Math.sin(sp.ang));
             const box = [sx - (w * c + h * s) / 2, sy - (w * s + h * c) / 2, sx + (w * c + h * s) / 2, sy + (w * s + h * c) / 2];
@@ -370,7 +432,7 @@
     // Which way the walker faces: a pointed arrowhead on the dot's rim (white with a dark edge; shape, not colour).
     _facing(px, py, deg) {
       const ctx = this.ctx;
-      ctx.save(); ctx.translate(px, py); ctx.rotate(deg * Math.PI / 180);   // map is north-up: 0° points up the screen
+      ctx.save(); ctx.translate(px, py); ctx.rotate(deg * Math.PI / 180);   // 0° points up the screen
       ctx.beginPath(); ctx.moveTo(0, -25); ctx.lineTo(9, -7); ctx.lineTo(0, -11); ctx.lineTo(-9, -7); ctx.closePath();
       ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2; ctx.lineJoin = "round";
       ctx.fill(); ctx.stroke();
@@ -420,7 +482,8 @@
           const dx = e.offsetX - start.x, dy = e.offsetY - start.y;
           if (Math.hypot(dx, dy) > 6) moved = true;
           if (moved) {
-            this.view.cx = start.cx - dx / this.view.scale; this.view.cy = start.cy + dy / this.view.scale;
+            const [east, south] = this._unturn(dx, dy);
+            this.view.cx = start.cx - east / this.view.scale; this.view.cy = start.cy + south / this.view.scale;
             this.follow = false; this.requestDraw();
           }
         }
@@ -428,6 +491,7 @@
       const end = (e) => {
         this.pointers.delete(e.pointerId);
         anchor();
+        if (this.aimAt !== null) this._spin();
         if (!moved && this.pointers.size === 0 && this.onTap) this.onTap(...this.toWorld(e.offsetX, e.offsetY));
       };
       c.addEventListener("pointerup", end);

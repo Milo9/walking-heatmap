@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], meta: {}, p
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 26;   // kept equal to version.json by ship
+const BUILD = 27;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -90,13 +90,14 @@ function lengthControls() {
   $("lenMore").onclick = () => setLength(Planner.stepLength(min, 1));
   $("lenUsual").onclick = () => setLength(null);
 }
+const savedSteps = () => S.plan.steps.map((s) => S.g.edges[s.e].key);   // street keys only: they survive a new map file
 function makePlan(another) {
   if (another && S.plan) S.avoid.push(S.plan.edgeSet);
   const walks = Planner.walksToIds(S.g, liveWalks());
   const seed = (Date.now() & 0xffff) + S.avoid.length * 7919;
   S.plan = Planner.plan(S.g, { target: targetM(), walks, seed, avoid: S.avoid });
   if (S.plan) {
-    S.meta.plan = { day: todayKey(), steps: S.plan.steps.map((s) => [S.g.edges[s.e].key, s.from, s.to]) };
+    S.meta.plan = { day: todayKey(), steps: savedSteps() };
     saveMeta();
   }
 }
@@ -104,8 +105,8 @@ function makePlan(another) {
 function restorePlan() {
   const p = S.meta.plan;
   if (!p || p.day !== todayKey()) return false;
-  const steps = p.steps.map(([k, from, to]) => ({ e: S.g.keyIndex.get(k), from, to }));
-  if (steps.some((s) => s.e === undefined)) return false;
+  const steps = Planner.chainSteps(S.g, p.steps.map((s) => S.g.keyIndex.get(Array.isArray(s) ? s[0] : s)));   // older builds saved [key, from, to]
+  if (!steps) return false;
   const walks = Planner.walksToIds(S.g, liveWalks());
   const hist = Planner.history(walks);
   const s = Planner.scoreRoute(S.g, steps, (id) => Planner.freshness(hist, id, Date.now()));
@@ -123,7 +124,7 @@ function makeTour(longer) {
   S.tourCap = longer ? S.tourCap * 1.25 : targetM() * 1.1;
   S.plan = Planner.tour(S.g, pinNodes(), { maxM: S.tourCap, padTo: targetM(), seed: Date.now() & 0xffff,
     walks: Planner.walksToIds(S.g, liveWalks()) });
-  if (S.plan) S.meta.plan = { day: todayKey(), steps: S.plan.steps.map((s) => [S.g.edges[s.e].key, s.from, s.to]), tour: { cap: S.tourCap } };
+  if (S.plan) S.meta.plan = { day: todayKey(), steps: savedSteps(), tour: { cap: S.tourCap } };
   saveMeta();
 }
 
@@ -137,8 +138,9 @@ function render() {
   const sheet = $("sheet");
   map.heat = heatMap(heatSince());     // the range picked in Heatmap applies on every screen
   map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
-  map.done = S.mode === "walk" && S.walk ? { step: S.walk.progress, at: S.walk.at || null } : null;
+  map.done = S.mode === "walk" && S.walk ? { step: S.walk.progress, m: S.walk.into } : null;
   if (S.mode === "pins" || S.mode === "home") map.plan = null;
+  showUpBtn();
   const picked = S.mode === "history" && S.hist.sel ? histRows().find((r) => r.w.id === S.hist.sel) : null;
   map.highlight = S.mode === "edit" ? S.edit.edges : picked ? new Set(picked.w.edges) : new Set();
   const track = S.walk ? S.walk.track : picked && picked.w.track ? picked.w.track : [];
@@ -353,7 +355,7 @@ async function keepAwake() {
 function startWalk(resume, sim) {
   if (!resume) { startCompass(); unlockAudio(); }   // from the Start tap; a resumed walk gets them from ◎ Centre
   const started = resume ? resume.started : Date.now(), track = resume ? resume.track || [] : [];
-  S.walk = { started, track, status: "starting…", progress: 0, sim: sim ? newSim(started) : null };
+  S.walk = { started, track, status: "starting…", progress: 0, into: 0, on: false, sim: sim ? newSim(started) : null };
   S.mode = "walk";
   map.follow = true;
   if (sim) {                         // simulated: fixes come from a timer, and nothing is kept for a resume
@@ -382,6 +384,7 @@ function addFix(p) {
   w.track.push([p.timestamp || Date.now(), p.coords.latitude, p.coords.longitude, Math.round(p.coords.accuracy)]);
   const [x, y] = toLocal(p.coords.latitude, p.coords.longitude);
   map.pos = { x, y, acc: p.coords.accuracy };
+  trackProgress();
   const { heading, speed } = p.coords;   // GPS course while moving, when the compass is off or quiet
   if (heading != null && !isNaN(heading) && speed > 0.6 && !(S.compassAt > Date.now() - 3000)) setHeading(heading);
   w.status = `±${Math.round(p.coords.accuracy)} m`;
@@ -442,20 +445,14 @@ function centreOnMe() {
   map.view.scale = Math.max(map.view.scale, 0.6);
   map.draw();
 }
-// Where the walker is on the plan: S.walk.progress (step index) and S.walk.at (nearest point on that step, or null).
-// Looks a few steps ahead and takes the earliest close one, so an out-and-back stretch doesn't skip ahead; after a
-// detour, any later step within 25 m picks the route up again.
+// Where the walker is on the plan: S.walk.progress (step index), S.walk.into (metres into it) and S.walk.on (on the
+// route now; while off it, the last place on it is kept).
 function trackProgress() {
-  const p = S.plan, w = S.walk, { x, y } = map.pos;
-  const near = (i) => { const at = Planner.splitStep(S.g, p.steps[i], x, y)[1][0]; return { i, at, d: Math.hypot(at[0] - x, at[1] - y) }; };
-  let hit = null;
-  for (let i = w.progress; i < Math.min(p.steps.length, w.progress + 6); i++) {
-    const n = near(i);
-    if (n.d < 25) { hit = n; break; }
-    if (n.d < 40 && (!hit || n.d < hit.d)) hit = n;
-  }
-  for (let i = w.progress + 6; !hit && i < p.steps.length; i++) { const n = near(i); if (n.d < 25) hit = n; }
-  if (hit) { w.progress = hit.i; w.at = hit.at; } else w.at = null;
+  const w = S.walk;
+  if (!S.plan) return;
+  const at = Planner.follow(S.g, S.plan.steps, { step: w.progress, m: w.into }, map.pos.x, map.pos.y);
+  w.on = !!at;
+  if (at) { w.progress = at.step; w.into = at.m; }
 }
 
 // The next numbered turn ahead of the walker. dist: metres along the route, or straight-line when off it (onRoute
@@ -465,12 +462,11 @@ function nextTurn() {
   const p = S.plan, w = S.walk;
   if (!p || !p.turns.length) return null;
   if (!map.pos) return { ...p.turns[0], dist: null };
-  trackProgress();
   const i = p.turns.findIndex((tt) => tt.step > w.progress);
   if (i < 0) return null;
-  const t = p.turns[i], along = Planner.routeMetresTo(S.g, p.steps, w.progress, w.at, t.step);
+  const t = p.turns[i], along = Planner.routeMetresTo(S.g, p.steps, w.progress, w.on ? w.into : null, t.step);
   const after = p.turns[i + 1];
-  const gap = after ? Planner.routeMetresTo(S.g, p.steps, t.step, Planner.stepPoints(S.g, p.steps[t.step])[0], after.step) : Infinity;
+  const gap = after ? Planner.routeMetresTo(S.g, p.steps, t.step, 0, after.step) : Infinity;
   return { ...t, onRoute: along !== null, dist: along !== null ? along : Math.hypot(t.at[0] - map.pos.x, t.at[1] - map.pos.y),
     then: gap <= THEN_M ? after : null };
 }
@@ -524,6 +520,23 @@ function setHeading(h) {
   const prev = map.heading;
   map.heading = Planner.easeHeading(prev, h);
   if (prev === null || Math.abs(((map.heading - prev + 540) % 360) - 180) >= 2) map.requestDraw();
+  if (S.meta.facingUp && S.mode === "walk") map.aim(map.heading);
+}
+// The button under the menu, on a walk only: north at the top of the map, or the way the phone faces (saved).
+function showUpBtn() {
+  const b = $("upBtn"), up = !!S.meta.facingUp;
+  b.hidden = S.mode !== "walk";
+  $("upText").textContent = up ? "Facing up" : "North up";
+  b.setAttribute("aria-label", up ? "The way you face is up; tap for north up" : "North is up; tap for the way you face up");
+}
+function toggleUp() {
+  startCompass();                    // inside the tap: a resumed walk hasn't asked for the compass yet
+  S.meta.facingUp = !S.meta.facingUp;
+  saveMeta();
+  showUpBtn();
+  if (!S.meta.facingUp) map.aim(0, true);
+  else if (map.heading !== null) map.aim(map.heading);
+  else toast("The map will turn once the compass or GPS knows which way you face");
 }
 function startCompass() {            // call inside a tap: iPhones ask for permission once
   if (compassOn) return;
@@ -553,6 +566,7 @@ function stopWalk(keepTrack) {
   wake = null;
   map.pos = null;
   stopCompass();
+  map.level();
   if (S.meta.walk) { delete S.meta.walk; saveMeta(); }
   if (!keepTrack) { S.walk = null; S.mode = "plan"; render(); }
 }
@@ -916,6 +930,7 @@ function load() {
   map.setGraph(S.g, S.seed.base);
   map.setImagery(photos());
   S.mode = "plan";
+  S.avoid = [];                        // street ids of the previous map file
   if (!restorePlan()) makePlan(false);
   render();
   map.fitPoints(planPoints());
@@ -1026,6 +1041,8 @@ async function main() {
   window.addEventListener("resize", fillScreen);
   map = new MapView($("map"), onMapTap);
   $("menuBtn").onclick = openMenu;
+  $("upBtn").onclick = toggleUp;
+  map.onTurn = (deg) => { $("upNeedle").style.transform = `rotate(${-deg}deg)`; };   // the needle keeps pointing north
   $("legend").onclick = () => { S.meta.keyFolded = !S.meta.keyFolded; saveMeta(); $("legend").classList.toggle("folded", S.meta.keyFolded); };
   $("menuClose").onclick = () => $("menu").close();
   $("menu").addEventListener("click", (e) => { if (e.target === $("menu")) $("menu").close(); });   // a tap outside closes
