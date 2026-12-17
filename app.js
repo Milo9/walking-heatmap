@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], meta: {}, p
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 27;   // kept equal to version.json by ship
+const BUILD = 28;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -457,7 +457,7 @@ function trackProgress() {
 
 // The next numbered turn ahead of the walker. dist: metres along the route, or straight-line when off it (onRoute
 // false). then: the turn after it, when it comes within THEN_M.
-const CUE_M = 35, NOW_M = 15, THEN_M = 60;
+const CUE_M = 20, NOW_M = 15, THEN_M = 60;
 function nextTurn() {
   const p = S.plan, w = S.walk;
   if (!p || !p.turns.length) return null;
