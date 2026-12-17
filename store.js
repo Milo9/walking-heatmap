@@ -42,8 +42,30 @@
     }));
   }
 
-  function exportFile(walks, pins, now) {
-    return { kind: "walks-export", v: 1, exportedAt: now, walks: walks.filter((w) => w.source !== "seed"), pins: pins || [] };
+  // The settings a backup carries, each with its check (an imported file isn't trusted). The home sync address and
+  // passcode are left out on purpose.
+  const SETTINGS = {
+    home: (v) => !!v && Number.isFinite(v.lat) && Number.isFinite(v.lon),
+    walkMin: (v) => Number.isFinite(v) && v >= 20 && v <= 90,
+    trailColour: (v) => /^#[0-9a-f]{6}$/i.test(v),
+    turnSound: (v) => typeof v === "boolean",
+    facingUp: (v) => typeof v === "boolean",
+    layer: (v) => ["map", "satellite", "plain"].includes(v),
+    heatRange: (v) => ["7", "90", "all"].includes(v),
+  };
+  function pickSettings(from) {
+    const out = {};
+    for (const k of Object.keys(SETTINGS)) if (from && from[k] !== undefined && SETTINGS[k](from[k])) out[k] = from[k];
+    return out;
+  }
+  // Settings from a backup that this phone hasn't set itself: a restore never replaces a choice made here.
+  function missingSettings(meta, from) {
+    return Object.fromEntries(Object.entries(pickSettings(from)).filter(([k]) => meta[k] === undefined));
+  }
+
+  function exportFile(walks, pins, now, meta) {
+    return { kind: "walks-export", v: 1, exportedAt: now, walks: walks.filter((w) => w.source !== "seed"), pins: pins || [],
+      settings: pickSettings(meta) };
   }
 
   // What kind of file was imported: "seed", "export", "imagery" or null.
@@ -54,7 +76,7 @@
     return null;
   }
 
-  const api = { get, put, mergeWalks, seedWalks, exportFile, fileKind };
+  const api = { get, put, mergeWalks, seedWalks, exportFile, pickSettings, missingSettings, fileKind };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Store = api;
 })(this);

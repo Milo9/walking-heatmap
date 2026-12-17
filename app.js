@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], meta: {}, p
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 28;   // kept equal to version.json by ship
+const BUILD = 29;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -54,6 +54,7 @@ function pinAt(x, y, radiusM) {
 // Times each street was walked, counting walks since sinceMs (all by default).
 function heatMap(sinceMs = 0) {
   const h = new Map();
+  if (!S.g) return h;                  // a backup can be restored before the street map
   for (const w of Planner.walksToIds(S.g, liveWalks())) {
     if (Date.parse(w.date) < sinceMs) continue;
     for (const id of w.edges) h.set(id, (h.get(id) || 0) + 1);
@@ -638,7 +639,7 @@ async function saveEdit() {
 // ---------- files ----------
 async function backup() {
   const now = new Date().toISOString();
-  const data = Store.exportFile(S.walks, S.pins, now);
+  const data = Store.exportFile(S.walks, S.pins, now, S.meta);
   const file = new File([JSON.stringify(data)], `walks-backup-${todayKey()}.json`, { type: "application/json" });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Walks backup" });
@@ -678,8 +679,12 @@ async function importText(text, sha, synced) {
     S.pins = Store.mergeWalks(S.pins, obj.pins || []);
     await saveWalks();
     await savePins();
-    render();
-    toast(`✔ Backup merged: ${S.walks.length - before} new walk(s)`);
+    const more = Store.missingSettings(S.meta, obj.settings), n = Object.keys(more).length;
+    Object.assign(S.meta, more);
+    if (more.home || more.walkMin) delete S.meta.plan;      // tonight's loop had another start or length
+    await saveMeta();
+    if (n) load(); else render();
+    toast(`✔ Backup merged: ${S.walks.length - before} new walk(s)${n ? `, ${n} setting(s) restored` : ""}`);
   } else if (kind === "imagery") {
     if (!Imagery.check(obj)) return toast("✖ That satellite file is incomplete");
     if (!S.seed) return toast("✖ Import the street map (seed file) first");
@@ -711,7 +716,7 @@ async function syncNow(asked) {
   const conf = { ...S.meta.sync };
   let sent = false;
   try {
-    const now = new Date().toISOString(), file = Store.exportFile(S.walks, S.pins, now);
+    const now = new Date().toISOString(), file = Store.exportFile(S.walks, S.pins, now, S.meta);
     const print = await Sync.fingerprint(file);
     if ((file.walks.length || file.pins.length) && print !== conf.sent) {
       await Sync.sendBackup(conf, file);
