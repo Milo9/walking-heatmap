@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 40;   // kept equal to version.json by ship
+const BUILD = 41;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -74,13 +74,42 @@ function toLatLon(x, y) {
 async function addPin(x, y) {
   const [lat, lon] = toLatLon(x, y);
   const now = new Date().toISOString();
-  S.pins = Store.mergeWalks(S.pins, [{ id: uid("p"), date: now, savedAt: now, lat, lon }]);
+  const pin = { id: uid("p"), date: now, savedAt: now, lat, lon };
+  S.pins = Store.mergeWalks(S.pins, [pin]);
+  const saving = savePins();
+  nameBox(pin, true);                  // before any wait: a phone opens its keyboard only straight after a tap
+  await saving;
+}
+async function changePin(id, change) { // looked up again: home sync may have merged a newer copy meanwhile
+  const pin = livePins().find((p) => p.id === id);
+  if (!pin) return;
+  S.pins = Store.mergeWalks(S.pins, [{ ...pin, ...change, savedAt: new Date().toISOString() }]);
+  showPins(); map.draw();
   await savePins();
 }
-async function removePin(pin) {
-  S.pins = Store.mergeWalks(S.pins, [{ ...pin, deleted: true, savedAt: new Date().toISOString() }]);
-  await savePins();
+// A display's name: asked when it is pinned, and again on a tap on its star. The pin is already saved, so the name can be
+// skipped, and closing the box any way but Remove keeps what was typed. A box of its own: the sheet is rebuilt by render().
+function nameBox(pin, fresh) {
+  const box = $("pinBox"), input = $("pinName"), was = Store.pinName(pin), opened = Date.now();
+  let removed = false;
+  const settled = () => Date.now() - opened > 350;      // the click that follows the opening tap isn't for this box
+  $("pinTitle").textContent = fresh ? "★ Display pinned" : "★ Display";
+  input.value = was;
+  $("pinForm").onsubmit = (e) => { e.preventDefault(); if (settled()) box.close(); };
+  $("pinRemove").onclick = () => { if (settled()) { removed = true; box.close(); } };
+  box.onclick = (e) => { if (e.target === box && settled()) box.close(); };
+  box.onclose = async () => {
+    const name = Store.pinName({ name: input.value });
+    input.blur();
+    if (removed) await changePin(pin.id, { deleted: true });
+    else if (name !== was) await changePin(pin.id, { name });
+    if (S.mode === "pins") render();
+    if (removed) toast("★ Display removed"); else if (name && name !== was) toast(`★ ${name}`);
+  };
+  box.showModal();
+  if (fresh) input.focus(); else $("pinSave").focus();
 }
+function showPins() { map.pins = S.g ? livePins().map((p) => [...pinLocal(p), Store.pinName(p)]) : []; }
 function pinAt(x, y, radiusM) {
   let best = null, bd = radiusM;
   for (const p of livePins()) {
@@ -254,7 +283,7 @@ function render() {
   map.layer = shownLayer();
   $("credit").hidden = !map.photosOn();
   $("credit").textContent = map.photosOn() ? map.imagery.credit || "" : "";
-  map.pins = S.g ? livePins().map(pinLocal) : [];
+  showPins();
   map.spots = S.g && (S.mode === "plan" || S.mode === "walk") && !(S.plan && S.plan.visited) ? spots().map(pinLocal) : [];
   map.gates = S.g ? gateMarks() : [];
   $("lgSpot").hidden = !map.spots.length;
@@ -325,9 +354,9 @@ function render() {
       if (S.walk.sim) simControls();
       else $("pinHere").onclick = async () => {
         if (!map.pos) return toast("Waiting for GPS…");
-        await addPin(map.pos.x, map.pos.y);
-        toast("★ Display pinned");
-        map.pins = livePins().map(pinLocal); map.draw();
+        const saved = addPin(map.pos.x, map.pos.y);
+        showPins(); map.draw();
+        await saved;
       };
       $("recentre").onclick = () => { startCompass(); unlockAudio(); map.follow = true; centreOnMe(); };
       $("cancelWalk").onclick = () => { if (confirm("Stop without saving this walk?")) stopWalk(false); };
@@ -384,7 +413,7 @@ function render() {
   } else if (S.mode === "pins") {
     const n = livePins().length;
     sheet.innerHTML = `<h2>★ Display pins: ${n}</h2>
-      <p class="small">Tap the map to pin a great display. Tap a ★ to remove it.</p>
+      <p class="small">Tap the map to pin a great display. Tap a ★ to name or remove it.</p>
       <div class="row"><button id="pinsDone">✓ Done</button></div>`;
     $("pinsDone").onclick = () => toPlan(false);
   } else if (S.mode === "history") {
@@ -848,9 +877,10 @@ async function onMapTap(x, y) {
   if (S.mode === "gates") return tapGate(x, y);
   if (S.mode === "pins") {
     const hit = pinAt(x, y, 20 / map.view.scale);
-    if (hit) await removePin(hit); else await addPin(x, y);
+    if (hit) return nameBox(hit, false);
+    const saved = addPin(x, y);
     render();
-    return;
+    return saved;
   }
   if (S.mode !== "edit" && S.mode !== "blocked") return;
   const ids = Planner.edgesNear(S.g, x, y, 18 / map.view.scale);
@@ -1374,7 +1404,7 @@ async function main() {
     S.imagery = await demoImagery(S.seed);
     S.pins = [114, 143].map((n, i) => {      // two invented displays near the demo home
       const [lat, lon] = toLatLon(...S.seed.nodes[n]);
-      return { id: `demo-${i}`, date: "", savedAt: "", lat, lon };
+      return { id: `demo-${i}`, date: "", savedAt: "", lat, lon, name: i ? "Big snowman" : "" };
     });
     const put = Store.put;
     Store.put = async () => {};        // demo: never save

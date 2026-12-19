@@ -8,6 +8,7 @@
 
   const BG = "#14171e";
   const BUILDINGS_FROM = 0.2;
+  const PIN_FONT = "bold 13px system-ui, sans-serif";
   const PHOTO_CACHE = 64;       // decoded photo tiles kept (about 1 MB each); the smallest level is always kept
   const PHOTO_VEIL = "rgba(10, 12, 18, 0.32)";   // dims the photos so the street lines stay brightest   // px per metre: below this a house is under ~2 px and buildings are skipped
   // Background look. Kinds differ by brightness, outline and texture (dots = park, hatching = wood, waves = water,
@@ -294,6 +295,7 @@
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4; ctx.fillStyle = "#14171e";
       ctx.beginPath(); ctx.arc(hx, hy, 9, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
       for (const m of marks.gates) this._square(m);
+      for (const m of this._pinLabels(marks)) this._name(m);
       if (this.pos) {                      // you: solid dot with rings, plus accuracy circle
         const [px, py] = this.toScreen(this.pos.x, this.pos.y);
         ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 1.5;
@@ -453,6 +455,7 @@
       }
       if (this.track.length > 1) occ.line(scr(this.track.flat()), 3);
       for (const [x, y] of [...this.pins, ...this.spots]) occ.circle(...this.toScreen(x, y), 13);
+      for (const m of this._pinLabels(marks)) occ.line([m.x - m.w, m.y, m.x + m.w, m.y], 10);
       for (const m of marks.gates) occ.circle(m.x, m.y, m.w + 2);
       if (this.g) occ.circle(...this.toScreen(...this.g.nodes[this.g.home]), 12);
       if (this.pos) occ.circle(...this.toScreen(this.pos.x, this.pos.y), this.heading !== null ? 26 : 12);
@@ -493,6 +496,32 @@
         return m;
       });
       return { turns, gates };
+    }
+
+    // Names of the pinned displays ({ x, y, w: half width, text }): under the star, or on another side when a marker or
+    // another name is there. No room on any side, or zoomed far out: no name.
+    _pinLabels({ turns, gates }) {
+      if (this.view.scale < 0.25 || !this.pins.some((p) => p[2])) return [];
+      const at = ([x, y], w) => { const s = this.toScreen(x, y); return { x: s[0], y: s[1], w }; };
+      const taken = [...turns, ...gates, ...[...this.pins, ...this.spots].map((p) => at(p, 12)), at(this.g.nodes[this.g.home], 11)];
+      if (this.pos) taken.push(at([this.pos.x, this.pos.y], 11));
+      const out = [];
+      this.ctx.font = PIN_FONT;
+      for (const p of this.pins) {
+        if (!p[2]) continue;
+        const s = at(p, 0), text = p[2].length > 24 ? p[2].slice(0, 23).trimEnd() + "…" : p[2], w = this.ctx.measureText(text).width / 2 + 3;
+        const spot = [[0, 22], [0, -22], [w + 15, 0], [-w - 15, 0]].map(([dx, dy]) => ({ x: s.x + dx, y: s.y + dy, w, text }))
+          .find((m) => !taken.some((t) => Math.abs(t.x - m.x) < t.w + w && Math.abs(t.y - m.y) < 20));
+        if (spot) { out.push(spot); taken.push(spot); }
+      }
+      return out;
+    }
+
+    _name({ x, y, text }) {
+      const ctx = this.ctx;
+      ctx.font = PIN_FONT; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
+      ctx.lineWidth = 5; ctx.strokeStyle = "#101318"; ctx.strokeText(text, x, y + 0.5);
+      ctx.fillStyle = "#ffffff"; ctx.fillText(text, x, y + 0.5);
     }
 
     _pill({ x, y, w, text }) {

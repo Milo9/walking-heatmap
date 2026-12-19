@@ -67,6 +67,9 @@
   // Blocked: streets marked "can't walk here", [{ id: street key, date, savedAt, deleted? }], merged like walks.
   const cleanBlocked = (list) => (Array.isArray(list) ? list.filter((b) => b && typeof b.id === "string" && typeof b.savedAt === "string") : []);
 
+  // A pinned display's name ("" without one). It may come from an imported file, so it is checked on every use.
+  const pinName = (pin) => (typeof pin.name === "string" ? pin.name.replace(/\s+/g, " ").trim().slice(0, 40) : "");
+
   function exportFile(walks, pins, now, meta, blocked) {
     return { kind: "walks-export", v: 1, exportedAt: now, walks: walks.filter((w) => w.source !== "seed"), pins: pins || [],
       settings: pickSettings(meta), blocked: blocked || [] };
@@ -80,7 +83,7 @@
     return null;
   }
 
-  const api = { get, put, mergeWalks, seedWalks, exportFile, cleanBlocked, pickSettings, missingSettings, fileKind };
+  const api = { get, put, mergeWalks, seedWalks, exportFile, cleanBlocked, pinName, pickSettings, missingSettings, fileKind };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Store = api;
 })(this);

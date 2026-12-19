@@ -101,6 +101,11 @@ dialog { background: #232836; color: #eee; border: 0; border-radius: 14px; width
 .menuMore button { text-align: left; display: flex; gap: .5rem; border-color: rgba(238, 238, 238, .35); }
 .menuMore span { margin-left: auto; }
 .menuLabel { margin: .9rem 0 .3rem; font-size: .78rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; opacity: .65; }
+/* Near the top, so the phone's keyboard never covers it. */
+#pinBox { margin: max(3.5rem, calc(env(safe-area-inset-top) + 1rem)) auto auto; }
+#pinForm { padding: 1rem; }
+#pinForm .row { margin-top: .6rem; }
+#pinForm button { min-height: 48px; }
 dialog::backdrop { background: rgba(0, 0, 0, .6); }
 #syncToast { top: max(6.4rem, calc(env(safe-area-inset-top) + 6rem)); }   /* below a short message */
 .lg-x { display: inline-block; margin-right: 6px; padding: 0 3px; border-radius: 3px; background: #101318; color: #fff; font-size: 10px; letter-spacing: 2px; }
