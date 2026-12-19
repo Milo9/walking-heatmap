@@ -58,6 +58,7 @@
       this.onPaint = null;            // (x, y, first): Shift + drag with a mouse, instead of moving the map
       this.blocked = new Set();       // streets marked as not walkable: drawn with crosses
       this.pins = [];
+      this.gates = [];                // [x, y, "S" | "E" | "S/E" | ""]: where walks start and end, white squares
       this.spots = [];                // spots tonight's walk must pass: white diamonds
       this.view = { cx: 0, cy: 0, scale: 0.3 };
       this.rot = 0;                   // the bearing at the top of the screen: 0 = north up
@@ -300,6 +301,7 @@
       const [hx, hy] = this.toScreen(...g.nodes[g.home]);   // home: hollow ring
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4; ctx.fillStyle = "#14171e";
       ctx.beginPath(); ctx.arc(hx, hy, 9, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+      for (const [x, y, text] of this.gates) this._square(...this.toScreen(x, y), text);
       if (this.pos) {                      // you: solid dot with rings, plus accuracy circle
         const [px, py] = this.toScreen(this.pos.x, this.pos.y);
         ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 1.5;
@@ -457,7 +459,7 @@
         for (const t of this.plan.turns) occ.circle(...this.toScreen(t.at[0], t.at[1]), 13);
       }
       if (this.track.length > 1) occ.line(scr(this.track.flat()), 3);
-      for (const [x, y] of [...this.pins, ...this.spots]) occ.circle(...this.toScreen(x, y), 13);
+      for (const [x, y] of [...this.pins, ...this.spots, ...this.gates]) occ.circle(...this.toScreen(x, y), 13);
       if (this.g) occ.circle(...this.toScreen(...this.g.nodes[this.g.home]), 12);
       if (this.pos) occ.circle(...this.toScreen(this.pos.x, this.pos.y), this.heading !== null ? 26 : 12);
       return occ;
@@ -471,6 +473,16 @@
       ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2; ctx.lineJoin = "round";
       ctx.fill(); ctx.stroke();
       ctx.restore();
+    }
+
+    _square(cx, cy, text) {
+      const ctx = this.ctx, w = text.length > 1 ? 17 : 11;
+      ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.rect(cx - w, cy - 11, 2 * w, 22); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#101318";
+      if (!text) return ctx.fillRect(cx - 5, cy - 5, 10, 10);
+      ctx.font = "bold 14px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(text, cx, cy + 0.5);
     }
 
     _diamond(cx, cy) {

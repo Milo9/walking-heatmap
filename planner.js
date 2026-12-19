@@ -31,7 +31,7 @@
       return { id: i, key, a: e[0], b: e[1], m: e[2], cls: e[3], houses: e[4], name: seed.names[e[5]] || "", xy: e[6] };
     });
     const keyIndex = new Map(edges.map((e) => [e.key, e.id]));
-    const g = { nodes, edges, adj, home: seed.home, dist: null, names: seed.names, keyIndex };
+    const g = { nodes, edges, adj, home: seed.home, gates: [seed.home], dist: null, names: seed.names, keyIndex };
     setHome(g, seed.home);
     return g;
   }
@@ -39,17 +39,46 @@
   // Move home to a node: distances from home and the "near home" streets follow.
   function setHome(g, node) {
     g.home = node;
+    g.gates = [node];
     const [hx, hy] = g.nodes[node];
     g.dist = g.nodes.map(([x, y]) => Math.hypot(x - hx, y - hy));
     g.edges.forEach((e) => { e.nearHome = g.dist[e.a] <= NEAR_HOME_M && g.dist[e.b] <= NEAR_HOME_M; });
+    closeOff(g);
+  }
+
+  // Entrances: the corners where every walk starts and ends (any of them, not always the same one), for a home with few
+  // ways out. The streets between home and them stay out of every route. None: walks start and end at home.
+  // Returns whether the corners close home off; if not (another way out, or too large a piece), only start and end follow.
+  function setGates(g, nodes) {
+    g.gates = nodes.length ? [...new Set(nodes)] : [g.home];
+    return closeOff(g);
+  }
+  const INSIDE_MAX = 60;        // corners: more than this around home is a neighbourhood, not a driveway or a complex
+  function closeOff(g) {        // sets e.off (no route uses it): marked as not walkable, or inside the entrances
+    g.edges.forEach((e) => { e.inside = false; e.off = !!e.blocked; });
+    if (g.gates.includes(g.home)) return false;
+    const gates = new Set(g.gates), seen = new Set([g.home]), queue = [g.home], inside = [];
+    while (queue.length) {
+      for (const [m, id] of g.adj[queue.pop()]) {
+        if (g.edges[id].blocked) continue;
+        inside.push(id);
+        if (gates.has(m) || seen.has(m)) continue;
+        seen.add(m); queue.push(m);
+        if (seen.size > INSIDE_MAX) return false;
+      }
+    }
+    for (const id of inside) g.edges[id].inside = g.edges[id].off = true;
+    return true;
   }
 
   // Streets that can't be walked (marked by the user): no route uses them, and they don't count as crossings or coverage.
   function setBlocked(g, ids) {
     g.edges.forEach((e) => { e.blocked = false; });
     for (const id of ids) if (g.edges[id]) g.edges[id].blocked = true;
+    closeOff(g);
   }
-  const openEdges = (g, n) => g.adj[n].reduce((k, [, id]) => k + (g.edges[id].blocked ? 0 : 1), 0);
+  const openEdges = (g, n, mark = "off") => g.adj[n].reduce((k, [, id]) => k + (g.edges[id][mark] ? 0 : 1), 0);
+  const metresOf = (g) => (id) => (g.edges[id].off ? Infinity : g.edges[id].m);
 
   // history: Map edgeId → { last: ms timestamp, count }
   function history(walks) {
@@ -132,10 +161,10 @@
   }
 
   // minDegree 3: only real crossings, so a loop never has to turn back at a dead end or mid-street.
-  function nearestNode(g, x, y, avoidMain, minDegree = 0) {
+  function nearestNode(g, x, y, avoidMain, minDegree = 0, mark = "off") {
     let best = -1, bd = Infinity;
     for (let i = 0; i < g.nodes.length; i++) {
-      if (g.adj[i].length < minDegree || openEdges(g, i) < Math.max(minDegree, 1)) continue;
+      if (g.adj[i].length < minDegree || openEdges(g, i, mark) < Math.max(minDegree, 1)) continue;
       if (avoidMain && g.adj[i].every(([, id]) => g.edges[id].cls === "main")) continue;
       const d = (g.nodes[i][0] - x) ** 2 + (g.nodes[i][1] - y) ** 2;
       if (d < bd) { bd = d; best = i; }
@@ -192,7 +221,7 @@
   // Routing cost per edge: metres, weighted by street class, and cheaper the fresher the street.
   function freshCost(g, fresh) {
     return g.edges.map((e) => {
-      if (e.blocked) return Infinity;
+      if (e.off) return Infinity;
       const f = fresh(e.id);
       const pull = e.nearHome ? 1 : 1 - 0.45 * f * (e.houses > 0 || e.cls === "side" ? 1 : 0.5);
       return e.m * (CLASS_COST[e.cls] || 1.2) * pull;
@@ -214,73 +243,85 @@
   // Optional: stops (edge ids the loop must walk), start (a node to begin at instead of home), arrived (the edge walked
   // to get there: no turning back along it if that can be helped) and used (edge ids walked already tonight). With stops
   // or a start only wandering is used, and the shortest way is the answer when nothing else fits (direct: true).
+  // Each loop runs between two of the entrances (g.gates: home itself when none are marked), or from start to one of them.
   function plan(g, opts) {
-    const start = opts.start ?? g.home;
-    const open = (id) => (g.edges[id].blocked ? Infinity : g.edges[id].m);
-    const homeTo = opts.stops && opts.stops.length ? shortest(g, g.home, -1, open) : null;
-    const stops = homeTo ? [...new Set(opts.stops)].filter((id) => !g.edges[id].blocked && isFinite(homeTo[g.edges[id].a])) : [];
-    const special = stops.length > 0 || start !== g.home || opts.arrived !== undefined;
-    const direct = special ? shortestVia(g, start, stops) : null;
-    if (special && !direct) return null;
-    const directM = special ? direct.reduce((m, s) => m + g.edges[s.e].m, 0) : 0;
+    const metres = metresOf(g), reach = opts.stops && opts.stops.length ? shortest(g, g.gates[0], -1, metres) : null;
+    const stops = reach ? [...new Set(opts.stops)].filter((id) => !g.edges[id].off && isFinite(reach[g.edges[id].a])) : [];
+    const special = stops.length > 0 || opts.start !== undefined || opts.arrived !== undefined;
+    let pairs = opts.start !== undefined ? g.gates.map((goal) => ({ start: opts.start, goal }))
+      : g.gates.flatMap((start, i) => g.gates.slice(i).map((goal) => ({ start, goal })));
+    if (special) {
+      for (const p of pairs) {
+        p.direct = shortestVia(g, p.start, p.goal, stops);
+        p.directM = p.direct ? p.direct.reduce((m, s) => m + g.edges[s.e].m, 0) : Infinity;
+      }
+      pairs = pairs.filter((p) => p.direct).sort((p, q) => p.directM - q.directM);
+      if (!pairs.length) return null;
+    }
+    const directM = special ? pairs[0].directM : 0;
     const target = Math.max(opts.target, stops.length ? directM : 0), tol = opts.tol ?? 0.1;
     const now = opts.now ?? Date.now();
     const hist = history(opts.walks || []);
     const fresh = (id) => freshness(hist, id, now);
     const rand = rng(opts.seed ?? 1);
-    const tries = special ? 0 : opts.tries ?? 250;
+    const share = (n) => Math.ceil(n / pairs.length);
+    const tries = special ? 0 : share(opts.tries ?? 250), wanders = share(opts.wanders ?? (special ? 600 : 300));
     const avoid = opts.avoid || [];
-    const [hx, hy] = g.nodes[g.home];
     const baseCost = freshCost(g, fresh);
-    let scale = 1;
     const candidates = [];
-    for (let t = 0; t < tries; t++) {
-      const r = (target / 4.2) * scale * (0.75 + 0.5 * rand());
-      const th = rand() * 2 * Math.PI;
-      const spread = (0.7 + 1.0 * rand()) * (rand() < 0.5 ? -1 : 1);
-      const w1 = nearestNode(g, hx + r * Math.sin(th), hy + r * Math.cos(th), true, 3);
-      const w2 = nearestNode(g, hx + r * Math.sin(th + spread), hy + r * Math.cos(th + spread), true, 3);
-      if (w1 < 0 || w2 < 0 || w1 === w2 || w1 === g.home || w2 === g.home) continue;
-      const used = new Set();
-      let arrived = -1;              // a leg may not leave a waypoint along the street it arrived on
-      const cost = (id) => id === arrived ? Infinity : baseCost[id] * (used.has(id) && !g.edges[id].nearHome ? 6 : 1);
-      let steps = [];
-      let ok = true;
-      for (const [a, b] of [[g.home, w1], [w1, w2], [w2, g.home]]) {
-        const leg = shortest(g, a, b, cost);
-        if (!leg) { ok = false; break; }
-        leg.forEach((s) => used.add(s.e));
-        steps.push(...leg);
-        arrived = leg[leg.length - 1].e;
+    let short = null;
+    for (const { start, goal, directM: least } of pairs) {
+      const [hx, hy] = g.nodes[start];
+      let scale = 1;
+      for (let t = 0; t < tries; t++) {
+        const r = (target / 4.2) * scale * (0.75 + 0.5 * rand());
+        const th = rand() * 2 * Math.PI;
+        const spread = (0.7 + 1.0 * rand()) * (rand() < 0.5 ? -1 : 1);
+        const w1 = nearestNode(g, hx + r * Math.sin(th), hy + r * Math.cos(th), true, 3);
+        const w2 = nearestNode(g, hx + r * Math.sin(th + spread), hy + r * Math.cos(th + spread), true, 3);
+        if (w1 < 0 || w2 < 0 || w1 === w2 || w1 === start || w2 === goal) continue;
+        const used = new Set();
+        let arrived = -1;              // a leg may not leave a waypoint along the street it arrived on
+        const cost = (id) => id === arrived ? Infinity : baseCost[id] * (used.has(id) && !g.edges[id].nearHome ? 6 : 1);
+        let steps = [];
+        let ok = true;
+        for (const [a, b] of [[start, w1], [w1, w2], [w2, goal]]) {
+          const leg = shortest(g, a, b, cost);
+          if (!leg) { ok = false; break; }
+          leg.forEach((s) => used.add(s.e));
+          steps.push(...leg);
+          arrived = leg[leg.length - 1].e;
+        }
+        if (!ok) continue;
+        steps = cutDeadLegs(g, steps);
+        const s = scoreRoute(g, steps, fresh);
+        scale *= Math.min(1.25, Math.max(0.8, Math.sqrt(target / s.length)));
+        if (Math.abs(s.length - target) > tol * target) continue;
+        candidates.push({ steps, ...s });
       }
-      if (!ok) continue;
-      steps = cutDeadLegs(g, steps);
-      const s = scoreRoute(g, steps, fresh);
-      scale *= Math.min(1.25, Math.max(0.8, Math.sqrt(target / s.length)));
-      if (Math.abs(s.length - target) > tol * target) continue;
-      candidates.push({ steps, ...s });
+      const w = { target, tol, fresh, rand, baseCost, tries: wanders, special, start, goal, stops,
+        arrived: opts.arrived, used: opts.used, short: null };
+      if (!special || least <= target * (1 + tol)) wander(g, w, candidates);
+      if (w.short && (!short || w.short.length > short.length)) short = w.short;
     }
-    const w = { target, tol, fresh, rand, baseCost, tries: opts.wanders ?? (special ? 600 : 300), special, start, stops,
-      arrived: opts.arrived, used: opts.used, short: null };
-    if (!special || directM <= target * (1 + tol)) wander(g, w, candidates);
     candidates.sort((a, b) => b.score - a.score);
     for (const c of candidates) {
       if (avoid.every((set) => jaccard(set, c.edgeSet) < 0.6)) return finish(g, c);
     }
     if (!special) return candidates.length ? finish(g, candidates[0]) : null;
     if (candidates.length) return { ...finish(g, candidates[0]), direct: candidates[0].length <= directM + 1 };
-    if (w.short && w.short.length > directM) return finish(g, w.short);
-    return { ...finish(g, { steps: direct, ...scoreRoute(g, direct, fresh) }), direct: true };
+    if (short && short.length > directM) return finish(g, short);
+    return { ...finish(g, { steps: pairs[0].direct, ...scoreRoute(g, pairs[0].direct, fresh) }), direct: true };
   }
 
-  // The stops in a sensible walking order from `start` to home, by cheapest insertion. from(n): metres from n to every node.
-  function orderStops(g, start, stops, from) {
+  // The stops in a sensible walking order from `start` to `goal`, by cheapest insertion. from(n): metres from n to every node.
+  function orderStops(g, start, goal, stops, from) {
     const order = [], node = (id) => g.edges[id].a;
     const gap = (a, b) => from(b)[a];
     for (const id of stops) {
       let best = null;
       for (let i = 0; i <= order.length; i++) {
-        const a = i ? node(order[i - 1]) : start, b = i < order.length ? node(order[i]) : g.home;
+        const a = i ? node(order[i - 1]) : start, b = i < order.length ? node(order[i]) : goal;
         const add = gap(a, node(id)) + gap(node(id), b) - gap(a, b);
         if (!best || add < best.add) best = { i, add };
       }
@@ -291,17 +332,17 @@
   function distances(g) {                // metres from a node to every node, each worked out once
     const known = new Map();
     return (n) => {
-      if (!known.has(n)) known.set(n, shortest(g, n, -1, (id) => (g.edges[id].blocked ? Infinity : g.edges[id].m)));
+      if (!known.has(n)) known.set(n, shortest(g, n, -1, metresOf(g)));
       return known.get(n);
     };
   }
-  // A short way from `start` along every stop's street to home; null when there is none. After a stop it turns straight
+  // A short way from `start` along every stop's street to `goal`; null when there is none. After a stop it turns straight
   // back only in a dead end, or where going on would cost over TURN_BACK_M more.
   const TURN_BACK_M = 400;
-  function shortestVia(g, start, stops) {
-    const from = distances(g), cost = (id) => (g.edges[id].blocked ? Infinity : g.edges[id].m);
-    if (!isFinite(from(g.home)[start])) return null;
-    const order = orderStops(g, start, stops, from), steps = [];
+  function shortestVia(g, start, goal, stops) {
+    const from = distances(g), cost = metresOf(g);
+    if (!isFinite(from(goal)[start])) return null;
+    const order = orderStops(g, start, goal, stops, from), steps = [];
     let at = start;
     const metres = (way) => way.reduce((m, s) => m + g.edges[s.e].m, 0);
     const wayTo = (dst) => {
@@ -312,7 +353,7 @@
     };
     order.forEach((id, i) => {
       if (steps.some((s) => s.e === id)) return;
-      const e = g.edges[id], next = from(i + 1 < order.length ? g.edges[order[i + 1]].a : g.home);
+      const e = g.edges[id], next = from(i + 1 < order.length ? g.edges[order[i + 1]].a : goal);
       const aFirst = from(e.a)[at] + next[e.b] <= from(e.b)[at] + next[e.a];
       const [enter, leave] = aFirst ? [e.a, e.b] : [e.b, e.a];
       const way = wayTo(enter);
@@ -320,7 +361,7 @@
       at = enter;
       if (!way.some((s) => s.e === id)) { steps.push({ e: id, from: enter, to: leave }); at = leave; }
     });
-    return steps.concat(wayTo(g.home));
+    return steps.concat(wayTo(goal));
   }
 
   // The second way to build loops: wander from home, at each corner choosing among the streets that still leave
@@ -330,20 +371,21 @@
   // With stops, it wanders towards each in turn: part of the spare distance is spent before each one, at random.
   const WANDER_NEW = 12, WANDER_USED = 0.02, WANDER_STRAIGHT = 1.6;
   function wander(g, o, out) {
-    const { target, tol, fresh, rand, baseCost, special, start, stops } = o;
-    const open = (id) => !g.edges[id].blocked;
-    const from = distances(g), toHome = from(g.home), keep = new Set(stops);
-    const order = stops.length ? orderStops(g, start, stops, from) : [];
+    const { target, tol, fresh, rand, baseCost, special, start, goal: end, stops } = o;
+    const open = (id) => !g.edges[id].off;
+    const gated = !g.gates.includes(g.home);              // entrances are on through streets: a loop may pass one on its way
+    const from = distances(g), toHome = from(end), keep = new Set(stops);
+    const order = stops.length ? orderStops(g, start, end, stops, from) : [];
     const deg = g.adj.map((a) => a.reduce((k, [, id]) => k + (open(id) ? 1 : 0), 0));
     const stub = new Uint8Array(g.edges.length);          // streets on a dead-end branch
     const queue = [];
-    deg.forEach((k, n) => { if (k === 1 && n !== g.home && n !== start) queue.push(n); });
+    deg.forEach((k, n) => { if (k === 1 && n !== end && n !== start) queue.push(n); });
     while (queue.length) {
       const n = queue.pop();
       for (const [m, id] of g.adj[n]) {
         if (!open(id) || stub[id]) continue;
         stub[id] = 1;
-        if (--deg[m] === 1 && m !== g.home && m !== start) queue.push(m);
+        if (--deg[m] === 1 && m !== end && m !== start) queue.push(m);
       }
     }
     const worth = g.edges.map((e) => {                    // how much a corner wants to go down this street
@@ -355,7 +397,7 @@
       let budget = target * (0.88 + 0.14 * rand());
       let goals = [], tail = [], caps = [];               // stops in order, each with the end it is entered by
       if (order.length) {
-        const seq = start === g.home && rand() < 0.5 ? [...order].reverse() : order;
+        const seq = start === end && rand() < 0.5 ? [...order].reverse() : order;
         goals = seq.map((id) => { const e = g.edges[id]; return rand() < 0.5 ? { e: id, enter: e.a, leave: e.b } : { e: id, enter: e.b, leave: e.a }; });
         for (let i = goals.length - 1; i >= 0; i--) {     // metres from entering stop i to home
           const after = i + 1 < goals.length ? from(goals[i + 1].enter)[goals[i].leave] + tail[i + 1] : toHome[goals[i].leave];
@@ -382,7 +424,7 @@
         const options = [];
         if (steps.length < 400) for (const [to, id] of g.adj[at]) {
           const e = g.edges[id];
-          if (id === last || !open(id) || stub[id] || to === g.home || length + e.m + left[to] + more > cap) continue;
+          if (id === last || !open(id) || stub[id] || (!gated && to === end) || length + e.m + left[to] + more > cap) continue;
           let w = used.has(id) ? WANDER_USED : worth[id];
           if (last >= 0 && e.name && e.name === g.edges[last].name) w *= WANDER_STRAIGHT;
           options.push([w, to, id]);
@@ -401,7 +443,7 @@
         leg.forEach(go);
       }
       if (!ok || (steps.length < 2 && !special)) continue;
-      const back = legTo(g.home);
+      const back = legTo(end);
       if (!back) continue;
       steps = cutDeadLegs(g, steps.concat(back), keep);
       const s = scoreRoute(g, steps, fresh);
@@ -428,7 +470,7 @@
 
   // Mid-walk: keeps what was walked and plans the rest again from where the walker is, through new streets, to be home
   // after about leftM more metres (the shortest way when that is all there is time for: direct).
-  // o: { steps, at: { step, m } (last place on the route), on (on it now), x, y, before, leftM, walked (edge ids), stops, walks, now, seed, avoid }
+  // o: { steps, at: { step, m } (last place on the route), on (on it now), begin (not on it yet: the corner they set out from), x, y, before, leftM, walked (edge ids), stops, walks, now, seed, avoid }
   // Returns a plan from home to home (so it is saved, followed and checked like any other) plus `at`, the walker's place on
   // it, `leftM`, `turnBack`, `lostStops` (no time for the stops) and `tailSet` (the new part's streets); null if no way home.
   const SAME_PLACE_M = 15;
@@ -437,14 +479,14 @@
     let here = standing(g, o.x, o.y, o.before), head;
     // On the route, its own street counts: just past a corner the street before it can look nearer. Walking back along it stands.
     const [px, py] = cutStep(g, cur, o.at.m)[1][0];
-    if (o.on && here.e !== cur.e && Math.hypot(px - o.x, py - o.y) <= SAME_PLACE_M) here = { ...cur, m: o.at.m };
-    if (cur.e === here.e) {
+    if (o.begin === undefined && o.on && here.e !== cur.e && Math.hypot(px - o.x, py - o.y) <= SAME_PLACE_M) here = { ...cur, m: o.at.m };
+    if (o.begin === undefined && cur.e === here.e) {
       head = o.steps.slice(0, o.at.step + 1);
       if (cur.from !== here.from) head = [...head, { e: here.e, from: here.from, to: here.to }];       // turned round on it
     } else {                                       // off the route: joined on by the likeliest way, walked streets first
       const past = o.at.m >= g.edges[cur.e].m / 2;       // nearer the end of the last street, or its start
-      head = o.steps.slice(0, o.at.step + (past ? 1 : 0));
-      const cost = (id) => g.edges[id].m * (walked.has(id) ? 0.2 : g.edges[id].blocked ? 5 : 1), n = past ? cur.to : cur.from;
+      head = o.begin !== undefined ? [] : o.steps.slice(0, o.at.step + (past ? 1 : 0));
+      const cost = (id) => g.edges[id].m * (walked.has(id) ? 0.2 : g.edges[id].off ? 5 : 1), n = o.begin ?? (past ? cur.to : cur.from);
       const join = shortest(g, n, here.from, (id) => (id === here.e ? Infinity : cost(id))) || shortest(g, n, here.from, cost);
       if (!join) return null;
       head = [...head, ...join, { e: here.e, from: here.from, to: here.to }];
@@ -452,7 +494,8 @@
     walked.add(here.e);
     // In a dead end (no way on but back), the new part starts with turning round.
     const len = g.edges[here.e].m;
-    const turnBack = here.to !== g.home && !shortest(g, here.to, g.home, (id) => (id === here.e || g.edges[id].blocked ? Infinity : g.edges[id].m));
+    const on = shortest(g, here.to, -1, (id) => (id === here.e ? Infinity : metresOf(g)(id)));
+    const turnBack = !g.gates.some((n) => isFinite(on[n]));
     if (turnBack) head = [...head, { e: here.e, from: here.to, to: here.from }];
     const toCorner = turnBack ? here.m : len - here.m;
     const target = Math.max(0, o.leftM - toCorner), tol = Math.max(0.1, 120 / Math.max(target, 1));
@@ -487,11 +530,15 @@
     return s.from === e.a ? pts : pts.reverse();
   }
 
-  // A saved route's edges as steps again, chained corner to corner from home. Corner numbers change with every new map
-  // file, so a saved route never relies on them. null when the streets don't join up into a loop from home.
+  // A saved route's edges as steps again, chained corner to corner from home (or an entrance). Corner numbers change
+  // with every new map file, so a saved route never relies on them. null when the streets don't join up, or don't end there.
   function chainSteps(g, ids) {
+    for (const start of g.gates) { const steps = chainFrom(g, ids, start); if (steps) return steps; }
+    return null;
+  }
+  function chainFrom(g, ids, start) {
     const steps = [];
-    let at = g.home;
+    let at = start;
     for (const id of ids) {
       const e = g.edges[id];
       if (!e || (e.a !== at && e.b !== at)) return null;
@@ -499,7 +546,7 @@
       steps.push({ e: id, from: at, to });
       at = to;
     }
-    return steps.length && at === g.home ? steps : null;
+    return steps.length && g.gates.includes(at) ? steps : null;
   }
 
   // A step's polyline cut m metres from its start: [walked part, part still ahead], both oriented like the step.
@@ -629,6 +676,12 @@
     return out;
   }
 
+  // The same route walked the other way.
+  function reversed(g, p) {
+    const steps = p.steps.map((s) => ({ e: s.e, from: s.to, to: s.from })).reverse();
+    return { ...p, steps, turns: turns(g, steps) };
+  }
+
   // The point of a street nearest to (x, y).
   function onEdge(g, id, x, y) {
     const e = g.edges[id];
@@ -734,10 +787,10 @@
   function detour(g, steps, i) {
     if (i < 0 || i + 1 >= steps.length) return null;
     const planned = new Set(steps.map((s) => s.e)), n = steps[i].to;
-    const cost = (id) => (g.edges[id].blocked ? Infinity : g.edges[id].m * (planned.has(id) ? 5 : 1));
+    const cost = (id) => (g.edges[id].off ? Infinity : g.edges[id].m * (planned.has(id) ? 5 : 1));
     let best = null;
     for (const [m, id] of g.adj[n]) {
-      if (planned.has(id) || g.edges[id].blocked) continue;
+      if (planned.has(id) || g.edges[id].off) continue;
       let skipped = 0;
       for (let j = i + 1; j < Math.min(steps.length, i + 8); j++) {
         skipped += g.edges[steps[j].e].m;
@@ -780,12 +833,16 @@
 
   // Lights tour: a loop from home through as many pinned nodes as fit within maxM, by cheapest insertion.
   // pinNodes: graph node ids. Returns a plan-shaped result plus `visited` (pin node ids, in walking order).
+  // With entrances marked, the pair that passes the most pins is used, then the one with the best streets.
   function tour(g, pinNodes, opts) {
+    const all = g.gates.flatMap((start, i) => g.gates.slice(i).map((goal) => tourBetween(g, pinNodes, opts, start, goal))).filter(Boolean);
+    return all.sort((a, b) => b.visited.length - a.visited.length || b.score - a.score)[0] || null;
+  }
+  function tourBetween(g, pinNodes, opts, start, goal) {
     const maxM = opts.maxM;
-    const stops = [...new Set(pinNodes)].filter((n) => n !== g.home);
+    const stops = [...new Set(pinNodes)].filter((n) => !g.gates.includes(n));
     if (!stops.length) return null;
-    const lenCost = (id) => (g.edges[id].blocked ? Infinity : g.edges[id].m * (CLASS_COST[g.edges[id].cls] === 2.2 ? 1.3 : 1));
-    const pts = [g.home, ...stops];
+    const lenCost = (id) => (g.edges[id].off ? Infinity : g.edges[id].m * (CLASS_COST[g.edges[id].cls] === 2.2 ? 1.3 : 1));
     const legs = new Map();                           // "a,b" → { m, path }
     const leg = (a, b) => {
       const k = a + "," + b;
@@ -795,8 +852,8 @@
       }
       return legs.get(k);
     };
-    let order = [g.home, g.home];
-    let total = 0;
+    let order = [start, goal];
+    let total = leg(start, goal).m;
     const left = new Set(stops);
     for (;;) {
       let best = null;
@@ -876,7 +933,7 @@
 
   // Which pins a saved route passes, in walking order, and which it misses (to restore a tour after a reopen).
   function tourPins(g, steps, pinNodes) {
-    const stops = [...new Set(pinNodes)].filter((n) => n !== g.home);
+    const stops = [...new Set(pinNodes)].filter((n) => !g.gates.includes(n));
     const pos = new Map();
     steps.forEach((s, i) => { if (!pos.has(s.to)) pos.set(s.to, i); });
     const visited = stops.filter((n) => pos.has(n)).sort((a, b) => pos.get(a) - pos.get(b));
@@ -884,14 +941,14 @@
   }
 
   // Node nearest to a point (for pins).
-  function nodeNear(g, x, y) { return nearestNode(g, x, y, false); }
+  function nodeNear(g, x, y) { return nearestNode(g, x, y, false, 0, "blocked"); }
 
   // Stored walks name edges by stable key; the planner works with this graph's edge ids.
   function walksToIds(g, walks) {
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setBlocked, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, replan, standing, onEdge, turns, stepPoints, chainSteps, cutStep, follow, scoreRoute,
+  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setGates, setBlocked, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, replan, reversed, standing, onEdge, turns, stepPoints, chainSteps, cutStep, follow, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng,
     metresFor, minutesFor, stepLength, LENGTH_MIN, LENGTH_MAX, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

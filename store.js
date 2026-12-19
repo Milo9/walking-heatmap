@@ -46,6 +46,7 @@
   // passcode are left out on purpose.
   const SETTINGS = {
     home: (v) => !!v && Number.isFinite(v.lat) && Number.isFinite(v.lon),
+    gates: (v) => Array.isArray(v) && v.length > 0 && v.length <= 9 && v.every((p) => !!p && Number.isFinite(p.lat) && Number.isFinite(p.lon)),
     walkMin: (v) => Number.isFinite(v) && v >= 20 && v <= 90,
     trailColour: (v) => /^#[0-9a-f]{6}$/i.test(v),
     turnSound: (v) => typeof v === "boolean",

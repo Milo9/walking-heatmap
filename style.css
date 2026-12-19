@@ -75,6 +75,7 @@ button:disabled { opacity: .45; }
 .nudge { font-size: .9rem; }
 button.wide { width: 100%; margin: .25rem 0; }
 button.link { background: none; color: #fff; text-decoration: underline; padding: 0; margin: 0; font-weight: 600; }
+#clearSpots { padding: .7rem .5rem; margin: -.7rem -.5rem; min-height: 0; }
 #toast { position: fixed; left: 1rem; right: 1rem; top: max(3.5rem, calc(env(safe-area-inset-top) + 3rem)); background: #fff; color: #111;
   border-radius: 10px; padding: .6rem .9rem; font-weight: 600; z-index: 5; }
 #toast[hidden] { display: none; }
