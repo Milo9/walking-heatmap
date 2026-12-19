@@ -42,6 +42,13 @@
     g.edges.forEach((e) => { e.nearHome = g.dist[e.a] <= NEAR_HOME_M && g.dist[e.b] <= NEAR_HOME_M; });
   }
 
+  // Streets that can't be walked (marked by the user): no route uses them, and they don't count as crossings or coverage.
+  function setBlocked(g, ids) {
+    g.edges.forEach((e) => { e.blocked = false; });
+    for (const id of ids) if (g.edges[id]) g.edges[id].blocked = true;
+  }
+  const openEdges = (g, n) => g.adj[n].reduce((k, [, id]) => k + (g.edges[id].blocked ? 0 : 1), 0);
+
   // history: Map edgeId → { last: ms timestamp, count }
   function history(walks) {
     const h = new Map();
@@ -124,7 +131,7 @@
   function nearestNode(g, x, y, avoidMain, minDegree = 0) {
     let best = -1, bd = Infinity;
     for (let i = 0; i < g.nodes.length; i++) {
-      if (g.adj[i].length < minDegree) continue;
+      if (g.adj[i].length < minDegree || openEdges(g, i) < Math.max(minDegree, 1)) continue;
       if (avoidMain && g.adj[i].every(([, id]) => g.edges[id].cls === "main")) continue;
       const d = (g.nodes[i][0] - x) ** 2 + (g.nodes[i][1] - y) ** 2;
       if (d < bd) { bd = d; best = i; }
@@ -180,6 +187,7 @@
   // Routing cost per edge: metres, weighted by street class, and cheaper the fresher the street.
   function freshCost(g, fresh) {
     return g.edges.map((e) => {
+      if (e.blocked) return Infinity;
       const f = fresh(e.id);
       const pull = e.nearHome ? 1 : 1 - 0.45 * f * (e.houses > 0 || e.cls === "side" ? 1 : 0.5);
       return e.m * (CLASS_COST[e.cls] || 1.2) * pull;
@@ -498,10 +506,10 @@
   function detour(g, steps, i) {
     if (i < 0 || i + 1 >= steps.length) return null;
     const planned = new Set(steps.map((s) => s.e)), n = steps[i].to;
-    const cost = (id) => g.edges[id].m * (planned.has(id) ? 5 : 1);
+    const cost = (id) => (g.edges[id].blocked ? Infinity : g.edges[id].m * (planned.has(id) ? 5 : 1));
     let best = null;
     for (const [m, id] of g.adj[n]) {
-      if (planned.has(id)) continue;
+      if (planned.has(id) || g.edges[id].blocked) continue;
       let skipped = 0;
       for (let j = i + 1; j < Math.min(steps.length, i + 8); j++) {
         skipped += g.edges[steps[j].e].m;
@@ -535,7 +543,7 @@
     for (const w of walks) if (Date.parse(w.date) >= sinceMs) w.edges.forEach((id) => walked.add(id));
     let total = 0, done = 0;
     for (const e of g.edges) {
-      if (e.cls !== "side" || g.dist[e.a] > withinM || g.dist[e.b] > withinM) continue;
+      if (e.cls !== "side" || e.blocked || g.dist[e.a] > withinM || g.dist[e.b] > withinM) continue;
       total += e.m;
       if (walked.has(e.id)) done += e.m;
     }
@@ -548,7 +556,7 @@
     const maxM = opts.maxM;
     const stops = [...new Set(pinNodes)].filter((n) => n !== g.home);
     if (!stops.length) return null;
-    const lenCost = (id) => g.edges[id].m * (CLASS_COST[g.edges[id].cls] === 2.2 ? 1.3 : 1);
+    const lenCost = (id) => (g.edges[id].blocked ? Infinity : g.edges[id].m * (CLASS_COST[g.edges[id].cls] === 2.2 ? 1.3 : 1));
     const pts = [g.home, ...stops];
     const legs = new Map();                           // "a,b" → { m, path }
     const leg = (a, b) => {
@@ -655,7 +663,7 @@
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, chainSteps, cutStep, follow, scoreRoute,
+  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setBlocked, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, turns, stepPoints, chainSteps, cutStep, follow, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng,
     metresFor, minutesFor, stepLength, LENGTH_MIN, LENGTH_MAX, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

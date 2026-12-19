@@ -2,11 +2,11 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const S = { seed: null, imagery: null, g: null, walks: [], pins: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
+const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 30;   // kept equal to version.json by ship
+const BUILD = 31;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -26,6 +26,22 @@ async function saveMeta() { await Store.put("meta", S.meta); }
 async function saveWalks() { await Store.put("walks", S.walks); }
 async function savePins() { await Store.put("pins", S.pins); }
 const livePins = () => S.pins.filter((p) => !p.deleted);
+// Streets marked "can't walk here" (private, closed): kept by street key, so they survive a new map file.
+const blockedIds = () => S.blocked.filter((b) => !b.deleted).map((b) => S.g.keyIndex.get(b.id)).filter((id) => id !== undefined);
+function applyBlocked() {
+  if (!S.g) return;
+  Planner.setBlocked(S.g, blockedIds());
+  map.blocked = new Set(blockedIds());
+}
+const planBlocked = () => !!S.plan && S.plan.steps.some((s) => S.g.edges[s.e].blocked);
+async function toggleBlocked(id) {
+  const key = S.g.edges[id].key, now = new Date().toISOString();
+  const cur = S.blocked.find((b) => b.id === key);
+  S.blocked = Store.mergeWalks(S.blocked, [{ id: key, date: cur ? cur.date : now, savedAt: now, deleted: !!cur && !cur.deleted }]);
+  await Store.put("blocked", S.blocked);
+  applyBlocked();
+  return S.g.edges[id].blocked;
+}
 function pinLocal(p) { return toLocal(p.lat, p.lon); }
 function toLatLon(x, y) {
   const [lat0, lon0] = S.seed.origin;
@@ -107,7 +123,7 @@ function restorePlan() {
   const p = S.meta.plan;
   if (!p || p.day !== todayKey()) return false;
   const steps = Planner.chainSteps(S.g, p.steps.map((s) => S.g.keyIndex.get(Array.isArray(s) ? s[0] : s)));   // older builds saved [key, from, to]
-  if (!steps) return false;
+  if (!steps || steps.some((s) => S.g.edges[s.e].blocked)) return false;
   const walks = Planner.walksToIds(S.g, liveWalks());
   const hist = Planner.history(walks);
   const s = Planner.scoreRoute(S.g, steps, (id) => Planner.freshness(hist, id, Date.now()));
@@ -140,7 +156,8 @@ function render() {
   map.heat = heatMap(heatSince());     // the range picked in Heatmap applies on every screen
   map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
   map.done = S.mode === "walk" && S.walk ? { step: S.walk.progress, m: S.walk.into } : null;
-  if (S.mode === "pins" || S.mode === "home") map.plan = null;
+  if (S.mode === "pins" || S.mode === "home" || S.mode === "blocked") map.plan = null;
+  $("lgBlocked").hidden = !map.blocked.size;
   showUpBtn();
   const picked = S.mode === "history" && S.hist.sel ? histRows().find((r) => r.w.id === S.hist.sel) : null;
   map.highlight = S.mode === "edit" ? S.edit.edges : picked ? new Set(picked.w.edges) : new Set();
@@ -156,7 +173,7 @@ function render() {
   $("lgRange").textContent = heatRange() === "all" ? "" : ` · ${heatRange()} days`;
   $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : "tonight";
   $("lgHeat").textContent = `walked (brighter = more)${heatRange() === "all" ? "" : `, last ${heatRange()} days`}`;
-  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "heat" || (S.mode === "history" && !picked);
+  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "blocked" || S.mode === "heat" || (S.mode === "history" && !picked);
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
   sheet.classList.toggle("folded", !!S.folded && (S.mode === "plan" || S.mode === "walk"));
@@ -233,18 +250,30 @@ function render() {
   } else if (S.mode === "edit") {
     const e = S.edit;
     const m = [...e.edges].reduce((sum, id) => sum + S.g.edges[id].m, 0);
+    const left = [...e.planned].filter((id) => !e.edges.has(id) && !S.g.edges[id].blocked).length;
     sheet.innerHTML = `
       <h2>Check the route: ${km(m)}</h2>
       ${gpsNote(e.gps)}
-      <p class="small">White = will be saved as walked. Tap a street to add or remove it.</p>
+      <p class="small">${e.tool === "block" ? "Tap a street that can't be walked (private, closed). It gets crosses and is never planned again; tap again to undo."
+        : "White = will be saved as walked. Tap a street to add or remove it."}${left && e.tool !== "block" ? ` ${left} planned street${left === 1 ? " was" : "s were"} left out: if one can't be walked at all, mark it.` : ""}</p>
+      <div class="row tight"><button id="toolWalked" class="${e.tool === "block" ? "secondary" : ""}">${e.tool === "block" ? "" : "✔ "}Tap = walked</button>
+        <button id="toolBlock" class="${e.tool === "block" ? "" : "secondary"}">${e.tool === "block" ? "✔ " : ""}✕ Tap = can't walk here</button></div>
       <div class="row"><button id="saveWalk">${e.sim ? "✔ Done (simulated, not saved)" : "✔ Save walk"}</button>${e.sim ? "" : `<button id="discard" class="secondary">✖ Don't save</button>`}</div>`;
     $("saveWalk").onclick = saveEdit;
-    if ($("discard")) $("discard").onclick = () => { if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; S.mode = "plan"; render(); } };
+    $("toolWalked").onclick = () => { e.tool = "walked"; render(); };
+    $("toolBlock").onclick = () => { e.tool = "block"; render(); };
+    if ($("discard")) $("discard").onclick = () => { if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; toPlan(false); } };
   } else if (S.mode === "home") {
     sheet.innerHTML = `<h2>⌂ Move home</h2>
       <p class="small">Tap the map where home is. The ring snaps to the nearest street corner.</p>
       <div class="row"><button id="homeDone" class="secondary">✖ Cancel</button></div>`;
     $("homeDone").onclick = () => toPlan(false);
+  } else if (S.mode === "blocked") {
+    const n = map.blocked.size;
+    sheet.innerHTML = `<h2>✕ Can't walk here: ${n} street${n === 1 ? "" : "s"}</h2>
+      <p class="small">Tap a street that can't be walked (private, closed). It gets crosses and is never planned again. Tap it again to undo.</p>
+      <div class="row"><button id="blockedDone">✔ Done</button></div>`;
+    $("blockedDone").onclick = () => toPlan(false);
   } else if (S.mode === "pins") {
     const n = livePins().length;
     sheet.innerHTML = `<h2>★ Display pins: ${n}</h2>
@@ -343,7 +372,7 @@ function planPoints() {
 
 function toPlan(fresh) {
   S.mode = "plan";
-  if (fresh) { S.avoid = []; makePlan(false); }
+  if (fresh || planBlocked() || !S.plan) { S.avoid = []; makePlan(false); }   // a loop through a street marked since is no use
   render();
   map.fitPoints(planPoints());
 }
@@ -584,7 +613,7 @@ function finishWalk() {
 
 // ---------- confirm/fix, then save ----------
 function startEdit(edges, track, gps) {
-  S.edit = { edges, track, gps };
+  S.edit = { edges, track, gps, tool: "walked", planned: new Set(S.plan ? S.plan.steps.map((s) => s.e) : []) };
   S.mode = "edit";
   render();
   map.fitPoints([...edges].flatMap((id) => { const xy = S.g.edges[id].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
@@ -607,10 +636,16 @@ async function onMapTap(x, y) {
     render();
     return;
   }
-  if (S.mode !== "edit") return;
+  if (S.mode !== "edit" && S.mode !== "blocked") return;
   const ids = Planner.edgesNear(S.g, x, y, 18 / map.view.scale);
   if (!ids.length) return;
   const id = ids[0];
+  if (S.mode === "blocked" || S.edit.tool === "block") {
+    if (await toggleBlocked(id) && S.edit) S.edit.edges.delete(id);
+    render();
+    return;
+  }
+  if (S.g.edges[id].blocked) return toast("That street is marked ✕ can't walk here");
   if (S.edit.edges.has(id)) S.edit.edges.delete(id); else S.edit.edges.add(id);
   render();
 }
@@ -639,7 +674,7 @@ async function saveEdit() {
 // ---------- files ----------
 async function backup() {
   const now = new Date().toISOString();
-  const data = Store.exportFile(S.walks, S.pins, now, S.meta);
+  const data = Store.exportFile(S.walks, S.pins, now, S.meta, S.blocked);
   const file = new File([JSON.stringify(data)], `walks-backup-${todayKey()}.json`, { type: "application/json" });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Walks backup" });
@@ -677,6 +712,10 @@ async function importText(text, sha, synced) {
     const before = S.walks.length;
     S.walks = Store.mergeWalks(S.walks, obj.walks);
     S.pins = Store.mergeWalks(S.pins, obj.pins || []);
+    S.blocked = Store.mergeWalks(S.blocked, Store.cleanBlocked(obj.blocked));
+    await Store.put("blocked", S.blocked);
+    applyBlocked();
+    if (S.g && planBlocked()) { delete S.meta.plan; makePlan(false); }
     await saveWalks();
     await savePins();
     const more = Store.missingSettings(S.meta, obj.settings), n = Object.keys(more).length;
@@ -716,9 +755,9 @@ async function syncNow(asked) {
   const conf = { ...S.meta.sync };
   let sent = false;
   try {
-    const now = new Date().toISOString(), file = Store.exportFile(S.walks, S.pins, now, S.meta);
+    const now = new Date().toISOString(), file = Store.exportFile(S.walks, S.pins, now, S.meta, S.blocked);
     const print = await Sync.fingerprint(file);
-    if ((file.walks.length || file.pins.length) && print !== conf.sent) {
+    if ((file.walks.length || file.pins.length || file.blocked.length) && print !== conf.sent) {
       await Sync.sendBackup(conf, file);
       sent = true;
       S.meta.lastBackupAt = now;
@@ -878,6 +917,7 @@ function openMenu() {
       ${S.g && !busy ? `<button id="mHeat" class="secondary">◐ Heatmap</button>` : ""}
       ${S.g && !busy ? `<button id="mHistory" class="secondary">🗓 Past walks (${liveWalks().length})</button>` : ""}
       ${S.g && !busy ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
+      ${S.g && !busy ? `<button id="mBlocked" class="secondary">✕ Streets you can't walk (${map.blocked.size})</button>` : ""}
       ${S.mode === "plan" && S.plan ? `<button id="mSim" class="secondary">🧪 Simulate tonight's walk</button>` : ""}
     </div>
     <p class="menuLabel">Files</p>
@@ -906,6 +946,7 @@ function openMenu() {
   if ($("mHistory")) $("mHistory").onclick = () => { $("menu").close(); S.hist = { sel: null, limit: 40 }; S.mode = "history"; render(); };
   $("mBackup").onclick = () => { $("menu").close(); backup(); };
   if ($("mHome")) $("mHome").onclick = () => { $("menu").close(); S.mode = "home"; render(); map.fitRadius(250, ...S.g.nodes[S.g.home]); };
+  if ($("mBlocked")) $("mBlocked").onclick = () => { $("menu").close(); S.mode = "blocked"; render(); };
   if ($("mPins")) $("mPins").onclick = () => { $("menu").close(); S.mode = "pins"; render(); };
   $("mSound").onclick = async () => {
     S.meta.turnSound = !turnSound();
@@ -933,6 +974,7 @@ function load() {
   S.g = Planner.buildGraph(S.seed);
   if (S.meta.home) Planner.setHome(S.g, Planner.nodeNear(S.g, ...toLocal(S.meta.home.lat, S.meta.home.lon)));
   map.setGraph(S.g, S.seed.base);
+  applyBlocked();
   map.setImagery(photos());
   S.mode = "plan";
   S.avoid = [];                        // street ids of the previous map file
@@ -1088,6 +1130,7 @@ async function main() {
     S.seed = (await Store.get("seed")) || null;
     S.walks = (await Store.get("walks")) || [];
     S.pins = (await Store.get("pins")) || [];
+    S.blocked = (await Store.get("blocked")) || [];
     S.meta = (await Store.get("meta")) || {};
     S.imagery = (await Store.get("imagery")) || null;
   }

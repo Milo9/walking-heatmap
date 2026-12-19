@@ -63,9 +63,12 @@
     return Object.fromEntries(Object.entries(pickSettings(from)).filter(([k]) => meta[k] === undefined));
   }
 
-  function exportFile(walks, pins, now, meta) {
+  // Blocked: streets marked "can't walk here", [{ id: street key, date, savedAt, deleted? }], merged like walks.
+  const cleanBlocked = (list) => (Array.isArray(list) ? list.filter((b) => b && typeof b.id === "string" && typeof b.savedAt === "string") : []);
+
+  function exportFile(walks, pins, now, meta, blocked) {
     return { kind: "walks-export", v: 1, exportedAt: now, walks: walks.filter((w) => w.source !== "seed"), pins: pins || [],
-      settings: pickSettings(meta) };
+      settings: pickSettings(meta), blocked: blocked || [] };
   }
 
   // What kind of file was imported: "seed", "export", "imagery" or null.
@@ -76,7 +79,7 @@
     return null;
   }
 
-  const api = { get, put, mergeWalks, seedWalks, exportFile, pickSettings, missingSettings, fileKind };
+  const api = { get, put, mergeWalks, seedWalks, exportFile, cleanBlocked, pickSettings, missingSettings, fileKind };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Store = api;
 })(this);

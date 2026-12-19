@@ -35,7 +35,7 @@
   const json = (r) => JSON.parse(new TextDecoder().decode(r.bytes));
 
   // What a backup's walks, pins and settings amount to, so an unchanged record isn't sent again.
-  const fingerprint = (file) => sha256(JSON.stringify([file.walks, file.pins, file.settings]));
+  const fingerprint = (file) => sha256(JSON.stringify([file.walks, file.pins, file.settings, ...(file.blocked && file.blocked.length ? [file.blocked] : [])]));
 
   async function sendBackup(conf, file) {
     const body = JSON.stringify(file), want = await sha256(body);

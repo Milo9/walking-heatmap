@@ -54,6 +54,7 @@
       this.pos = null;
       this.heading = null;            // degrees clockwise from north the walker faces, or null
       this.highlight = new Set();
+      this.blocked = new Set();       // streets marked as not walkable: drawn with crosses
       this.pins = [];
       this.view = { cx: 0, cy: 0, scale: 0.3 };
       this.rot = 0;                   // the bearing at the top of the screen: 0 = north up
@@ -188,6 +189,29 @@
       }
     }
 
+    // Streets that can't be walked: a dark band with light crosses along it (a shape, not a colour).
+    _drawBlocked(zoom, vis) {
+      const ctx = this.ctx, gap = 16 * zoom, r = 3.2 * zoom;
+      for (const id of this.blocked) {
+        const e = this.g.edges[id];
+        if (!e || !vis(e.box)) continue;
+        ctx.strokeStyle = "rgba(16, 19, 24, 0.85)"; ctx.lineWidth = 7 * zoom;
+        this._path(e.xy); ctx.stroke();
+        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.6 * zoom;
+        let due = gap / 2, [px, py] = this.toScreen(e.xy[0], e.xy[1]);
+        ctx.beginPath();
+        for (let i = 2; i < e.xy.length; i += 2) {
+          const [qx, qy] = this.toScreen(e.xy[i], e.xy[i + 1]), len = Math.hypot(qx - px, qy - py);
+          for (; due <= len; due += gap) {
+            const x = px + (qx - px) * due / len, y = py + (qy - py) * due / len;
+            ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x - r, y + r); ctx.lineTo(x + r, y - r);
+          }
+          due -= len; px = qx; py = qy;
+        }
+        ctx.stroke();
+      }
+    }
+
     draw() {
       const ctx = this.ctx, g = this.g;
       const dpr = window.devicePixelRatio || 1;
@@ -228,6 +252,7 @@
         ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 6 * zoom;
         this._path(g.edges[id].xy); ctx.stroke();
       }
+      this._drawBlocked(zoom, vis);
       this._drawLabels();
       if (this.plan) {                     // tonight: white casing, dark dashes inside
         // While walking, the part already walked dims to a thin faint line and passed turns go.
