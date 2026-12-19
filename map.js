@@ -58,6 +58,7 @@
       this.onPaint = null;            // (x, y, first): Shift + drag with a mouse, instead of moving the map
       this.blocked = new Set();       // streets marked as not walkable: drawn with crosses
       this.pins = [];
+      this.spots = [];                // spots tonight's walk must pass: white diamonds
       this.view = { cx: 0, cy: 0, scale: 0.3 };
       this.rot = 0;                   // the bearing at the top of the screen: 0 = north up
       this.aimAt = null;              // the bearing the map is turning to, or null
@@ -295,6 +296,7 @@
         this._path(this.track.flat()); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
       }
       for (const [x, y] of this.pins) this._star(...this.toScreen(x, y));   // pinned displays: white stars
+      for (const [x, y] of this.spots) this._diamond(...this.toScreen(x, y));
       const [hx, hy] = this.toScreen(...g.nodes[g.home]);   // home: hollow ring
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4; ctx.fillStyle = "#14171e";
       ctx.beginPath(); ctx.arc(hx, hy, 9, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
@@ -455,7 +457,7 @@
         for (const t of this.plan.turns) occ.circle(...this.toScreen(t.at[0], t.at[1]), 13);
       }
       if (this.track.length > 1) occ.line(scr(this.track.flat()), 3);
-      for (const [x, y] of this.pins) occ.circle(...this.toScreen(x, y), 13);
+      for (const [x, y] of [...this.pins, ...this.spots]) occ.circle(...this.toScreen(x, y), 13);
       if (this.g) occ.circle(...this.toScreen(...this.g.nodes[this.g.home]), 12);
       if (this.pos) occ.circle(...this.toScreen(this.pos.x, this.pos.y), this.heading !== null ? 26 : 12);
       return occ;
@@ -469,6 +471,14 @@
       ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2; ctx.lineJoin = "round";
       ctx.fill(); ctx.stroke();
       ctx.restore();
+    }
+
+    _diamond(cx, cy) {
+      const ctx = this.ctx;
+      for (const [r, fill] of [[13, "#ffffff"], [5, "#101318"]]) {
+        ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r, cy); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r, cy); ctx.closePath();
+        ctx.fillStyle = fill; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2; ctx.fill(); ctx.stroke();
+      }
     }
 
     _star(cx, cy) {

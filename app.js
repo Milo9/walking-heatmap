@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 35;   // kept equal to version.json by ship
+const BUILD = 36;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -113,18 +113,67 @@ function makePlan(another) {
   if (another && S.plan) S.avoid.push(S.plan.edgeSet);
   const walks = Planner.walksToIds(S.g, liveWalks());
   const seed = (Date.now() & 0xffff) + S.avoid.length * 7919;
-  S.plan = Planner.plan(S.g, { target: targetM(), walks, seed, avoid: S.avoid });
+  S.plan = Planner.plan(S.g, { target: targetM(), walks, seed, avoid: S.avoid, stops: spotIds() });
+  spotUndo = null;
   if (S.plan) {
     S.meta.plan = { day: todayKey(), steps: savedSteps() };
     saveMeta();
   }
 }
 
+// Spots tonight's walk must pass: tapped on the plan map, kept for today only, outside the plan (a new loop keeps them).
+// Each is a street (by key, so it survives a new map file) and where on it the tap was.
+let spotUndo = null;                     // the last spot added and the loop before it: taking it off brings that loop back
+const spots = () => (S.meta.spots && S.meta.spots.day === todayKey() ? S.meta.spots.list : []);
+const spotIds = () => spots().map((p) => S.g.keyIndex.get(p.key)).filter((id) => id !== undefined && !S.g.edges[id].blocked);
+const setSpots = (list) => { if (list.length) S.meta.spots = { day: todayKey(), list }; else delete S.meta.spots; };
+async function tapSpot(x, y) {
+  if (S.plan && S.plan.visited) return toast("To send the walk past a spot, tap ↻ New streets first");
+  const list = spots(), near = (p) => { const [px, py] = toLocal(p.lat, p.lon); return Math.hypot(px - x, py - y); };
+  const hit = list.filter((p) => near(p) <= 20 / map.view.scale).sort((p, q) => near(p) - near(q))[0];
+  const before = S.plan, avoid = S.avoid;
+  S.avoid = [];
+  if (hit) {
+    const undo = spotUndo;
+    setSpots(list.filter((p) => p !== hit));
+    if (undo && undo.key === hit.key && undo.plan) {
+      S.plan = undo.plan; S.avoid = undo.avoid; spotUndo = null;
+      S.meta.plan = { day: todayKey(), steps: savedSteps() };
+    } else makePlan(false);
+    toast("◆ Spot removed");
+  } else {
+    const ids = Planner.edgesNear(S.g, x, y, 18 / map.view.scale), id = ids.find((i) => !S.g.edges[i].blocked);
+    if (id === undefined) { S.avoid = avoid; return toast(ids.length ? "That street is marked ✕ can't walk here" : "No street there: tap on or next to one"); }
+    const e = S.g.edges[id], [lat, lon] = toLatLon(...Planner.onEdge(S.g, id, x, y));
+    if (list.some((p) => p.key === e.key)) { S.avoid = avoid; return toast("That street already has a ◆ spot"); }
+    setSpots([...list, { key: e.key, lat, lon }]);
+    makePlan(false);
+    if (!S.plan || !S.plan.edgeSet.has(id)) {          // an island of streets with no way there
+      setSpots(list);
+      S.plan = before; S.avoid = avoid;
+      if (before) S.meta.plan = { day: todayKey(), steps: savedSteps() };
+      toast("✖ No way to walk there from home");
+    } else {
+      spotUndo = { key: e.key, plan: before, avoid };
+      toast(`◆ Tonight's walk now passes ${e.name || "that spot"}`);
+    }
+  }
+  await saveMeta();
+  render();
+  map.fitPoints(planPoints());
+}
+function spotLine(p) {
+  const n = spotIds().length;
+  if (!n) return "Tap a street on the map to send the walk past it.";
+  const long = p.length > targetM() * 1.1 ? " Longer than usual, to get there." : "";
+  return `Passes your ${n === 1 ? "spot" : `${n} spots`}. Tap a ◆ to remove it.${long}`;
+}
+
 function restorePlan() {
   const p = S.meta.plan;
-  if (!p || p.day !== todayKey()) return false;
+  if (!p || p.day !== todayKey() || (p.midWalk && !S.meta.walk)) return false;
   const steps = Planner.chainSteps(S.g, p.steps.map((s) => S.g.keyIndex.get(Array.isArray(s) ? s[0] : s)));   // older builds saved [key, from, to]
-  if (!steps || steps.some((s) => S.g.edges[s.e].blocked)) return false;
+  if (!steps || (!S.meta.walk && steps.some((s) => S.g.edges[s.e].blocked))) return false;   // mid-walk, the route stays
   const walks = Planner.walksToIds(S.g, liveWalks());
   const hist = Planner.history(walks);
   const s = Planner.scoreRoute(S.g, steps, (id) => Planner.freshness(hist, id, Date.now()));
@@ -173,6 +222,8 @@ function render() {
   $("credit").hidden = !map.photosOn();
   $("credit").textContent = map.photosOn() ? map.imagery.credit || "" : "";
   map.pins = S.g ? livePins().map(pinLocal) : [];
+  map.spots = S.g && (S.mode === "plan" || S.mode === "walk") && !(S.plan && S.plan.visited) ? spots().map(pinLocal) : [];
+  $("lgSpot").hidden = !map.spots.length;
   $("legend").hidden = !S.g;
   $("legend").classList.toggle("folded", !!S.meta.keyFolded);
   $("lgRange").textContent = heatRange() === "all" ? "" : ` · ${heatRange()} days`;
@@ -195,6 +246,7 @@ function render() {
     sheet.innerHTML = p ? `
       <h2 class="fold" id="foldBtn">${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${p.minutes} min</h2>
       <p class="small">${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} new${p.houses ? `, about ${p.houses} houses` : ""}, ${p.turns.length} turns.</p>
+      ${isTour ? "" : `<p class="small">${spotLine(p)}</p>`}
       <div class="row tight"><button id="startWalk">▶ Start</button><button id="walked" class="secondary">✔ Walked it</button>
         <button id="showTurns" class="secondary">☰ Turns</button></div>
       <div class="row tight">${isTour
@@ -204,7 +256,7 @@ function render() {
       ${lengthRow()}
       <ol id="turnList" class="turns" hidden>${p.turns.map((t) => `<li>${t.text}</li>`).join("")}</ol>
       ${nudge ? `<p class="nudge">⚠ ${nudge} walk${nudge > 1 ? "s" : ""} not backed up yet. <button id="backup2" class="link">Back up now</button></p>` : ""}`
-      : `<h2>No loop found</h2><p>Try again, or pick another length.</p>
+      : `<h2>No loop found</h2><p>Try again, or pick another length.${spots().length ? " Tap a ◆ spot to remove it." : ""}</p>
       <div class="row tight"><button id="another">↻ Try again</button><button id="lenBtn" class="secondary">⏱ Length</button></div>${lengthRow()}`;
     lengthControls();
     if (!p) S.tourCap = 0;
@@ -228,10 +280,12 @@ function render() {
         <div class="row tight"><button id="finish">■ Finish</button>${S.walk.sim ? "" : `<button id="pinHere" class="secondary">★ Pin display</button>`}
         <button id="recentre" class="secondary">◎ Centre</button>
         <button id="cancelWalk" class="secondary" aria-label="Cancel walk">✖</button></div>
+        <div class="row tight"><button id="replan" class="secondary">↻ New route from here</button></div>
         ${S.walk.sim ? `<div class="row tight"><button id="simSpeed" class="secondary">⏩ ${S.walk.sim.speed}×</button>
           <button id="simPause" class="secondary">⏸ Stop</button><button id="simDetour" class="secondary">↪ Detour</button>
           <button id="simLose" class="secondary">📶 No GPS</button></div>` : ""}`;
       $("finish").onclick = finishWalk;
+      $("replan").onclick = replanWalk;
       $("nextLine").onclick = toggleFold;
       if (S.walk.sim) simControls();
       else $("pinHere").onclick = async () => {
@@ -382,7 +436,8 @@ function planPoints() {
 
 function toPlan(fresh) {
   S.mode = "plan";
-  if (fresh || planBlocked() || !S.plan) { S.avoid = []; makePlan(false); }   // a loop through a street marked since is no use
+  const midWalk = S.plan && S.plan.at;            // planned again on a walk that was dropped: no loop to start from home
+  if (fresh || midWalk || (S.meta.plan && S.meta.plan.midWalk) || planBlocked() || !S.plan) { S.avoid = []; makePlan(false); }   // a loop through a street marked since is no use
   render();
   map.fitPoints(planPoints());
 }
@@ -395,7 +450,9 @@ async function keepAwake() {
 function startWalk(resume, sim) {
   if (!resume) { startCompass(); unlockAudio(); }   // from the Start tap; a resumed walk gets them from ◎ Centre
   const started = resume ? resume.started : Date.now(), track = resume ? resume.track || [] : [];
-  S.walk = { started, track, status: "starting…", progress: 0, into: 0, on: false, sim: sim ? newSim(started) : null };
+  const at = (resume && resume.at) || { step: 0, m: 0 };      // a re-planned walk goes on from its new part
+  const totalM = (resume && resume.totalM) || (S.plan ? S.plan.length : targetM());        // sets when to be home
+  S.walk = { started, track, status: "starting…", progress: at.step, into: at.m, on: false, totalM, sim: sim ? newSim(started) : null };
   S.mode = "walk";
   map.follow = true;
   if (sim) {                         // simulated: fixes come from a timer, and nothing is kept for a resume
@@ -403,7 +460,7 @@ function startWalk(resume, sim) {
     render();
     return;
   }
-  S.meta.walk = { day: todayKey(), started, track };
+  S.meta.walk = { day: todayKey(), started, track, totalM, at };
   keepAwake();
   if (navigator.geolocation) {
     watchId = navigator.geolocation.watchPosition(onFix, (e) => { S.walk.status = "unavailable (" + (e.message || e.code) + ")"; render(); },
@@ -431,6 +488,38 @@ function addFix(p) {
   if (!w.sim && w.track.length % 10 === 0) { S.meta.walk.track = w.track; saveMeta(); }
 }
 
+// "New route from here": the rest of the walk planned again from the walker's place, through streets not walked yet,
+// to be home when the first plan would have been. The walked part stays in the plan.
+function replanWalk() {
+  const w = S.walk;
+  if (!S.plan || !map.pos || !w.track.length) return toast("Waiting for GPS…");
+  const now = w.sim ? w.sim.clock : Date.now(), pts = w.track.map(([t, lat, lon, acc]) => [t, ...toLocal(lat, lon), acc]);
+  const { x, y } = map.pos;
+  let before = null;                     // where the walker was some 20 m ago: tells which way they go
+  for (let i = pts.length - 1; i >= 0 && !before; i--) if (Math.hypot(pts[i][1] - x, pts[i][2] - y) >= 20) before = [pts[i][1], pts[i][2]];
+  const behind = S.plan.steps.slice(0, w.progress).map((s) => s.e);
+  const walked = Planner.matchTrack(S.g, pts, behind).edges;
+  w.tails = w.tails || [];               // parts planned on this walk: another tap gives a different one
+  const p = Planner.replan(S.g, { steps: S.plan.steps, at: { step: w.progress, m: w.into }, on: w.on, x, y, before, walked, now,
+    leftM: w.totalM - (now - w.started) / 1000 * Planner.PACE_MPS, stops: spotIds(), walks: Planner.walksToIds(S.g, liveWalks()),
+    seed: (Date.now() & 0xffff) + w.tails.length * 7919, avoid: w.tails });
+  if (!p) return toast("✖ No way home found from here; the route stays");
+  w.tails.push(p.tailSet);
+  S.plan = p;
+  w.progress = p.at.step; w.into = p.at.m;
+  w.cued = null;                         // turn numbers start over
+  if (w.sim) simFollow(p);
+  else {
+    S.meta.plan = { day: todayKey(), steps: savedSteps(), midWalk: true };
+    Object.assign(S.meta.walk, { at: p.at, track: w.track });
+    saveMeta();
+  }
+  trackProgress();
+  render();
+  toast(`${p.turnBack ? "↶ Turn around. " : ""}${p.direct ? "Shortest way home" : "New route"}: about ${Math.max(1, Planner.minutesFor(p.leftM))} min to home`
+    + (p.lostStops ? ". No time left for your ◆ spot" : ""));
+}
+
 // ---------- walking simulator (for testing at a desk) ----------
 // Walks tonight's route at 1 fix per simulated second, 1.4 m apart, with a few metres of jitter, through the same
 // code as real GPS. Detour, standing still and a GPS gap can be triggered; a simulated walk is never saved.
@@ -440,6 +529,11 @@ function newSim(started) {
   const steps = S.plan.steps;
   return { steps, ...Planner.simPoints(S.g, steps), idx: 0, speed: 10, paused: false, lose: 0, due: 0, clock: started,
     rand: Planner.rng(started & 0xffff) };
+}
+function simFollow(p) {                  // the simulated walker takes the new route from where it stands
+  const sim = S.walk.sim, next = Planner.simPoints(S.g, p.steps);
+  const idx = next.stepOf.indexOf(p.at.step) + Math.floor(p.at.m / 1.4);
+  Object.assign(sim, { steps: p.steps, pts: next.pts, stepOf: next.stepOf, idx: Math.max(0, Math.min(idx, next.pts.length - 1)) });
 }
 function simTick() {
   const w = S.walk, sim = w && w.sim;
@@ -608,7 +702,7 @@ function stopWalk(keepTrack) {
   stopCompass();
   map.level();
   if (S.meta.walk) { delete S.meta.walk; saveMeta(); }
-  if (!keepTrack) { S.walk = null; S.mode = "plan"; render(); }
+  if (!keepTrack) { S.walk = null; toPlan(false); }
 }
 function finishWalk() {
   const track = S.walk.track, sim = !!S.walk.sim;
@@ -668,6 +762,7 @@ async function onMapTap(x, y) {
     toPlan(true);
     return;
   }
+  if (S.mode === "plan") return tapSpot(x, y);
   if (S.mode === "pins") {
     const hit = pinAt(x, y, 20 / map.view.scale);
     if (hit) await removePin(hit); else await addPin(x, y);
@@ -713,6 +808,7 @@ async function saveEdit() {
   S.walks = Store.mergeWalks(S.walks, [w]);
   await saveWalks();
   delete S.meta.plan;
+  delete S.meta.spots;                   // they were for this walk
   await saveMeta();
   S.edit = null; S.walk = null; S.plan = null;
   S.mode = "saved";
@@ -1048,6 +1144,7 @@ function load() {
   map.setImagery(photos());
   S.mode = "plan";
   S.avoid = [];                        // street ids of the previous map file
+  spotUndo = null;
   if (!restorePlan()) makePlan(false);
   render();
   map.fitPoints(planPoints());
