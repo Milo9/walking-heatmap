@@ -46,7 +46,7 @@
 
   // { seed: { size, sha256 }, imagery: {…}, backup: {…} }: only the files the server holds. backup: the newest backup
   // any device sent (a server that hands them back lists it), so two devices can pick up each other's changes.
-  async function listing(conf) { return json(await request(conf, "/api/files")); }
+  async function listing(conf, timeoutMs) { return json(await request(conf, "/api/files", { timeoutMs })); }
 
   async function download(conf, kind, want) {
     const r = await request(conf, `/api/files/${kind}`, { timeoutMs: 180000 });

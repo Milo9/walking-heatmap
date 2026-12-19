@@ -8,7 +8,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 43;   // kept equal to version.json by ship
+const BUILD = 44;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -195,11 +195,11 @@ async function backup() {
   const data = Store.exportFile(S.walks, S.pins, now, settingsMeta(), S.blocked);
   const file = new File([JSON.stringify(data)], `walks-backup-${todayKey()}.json`, { type: "application/json" });
   try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Walks backup" });
+    if (!S.viewer && navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Walks backup" });
     else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
     S.meta.lastBackupAt = now;
     await saveMeta();
-    toast("✓ Backup shared");
+    toast(S.viewer ? "✓ Backup saved to your downloads" : "✓ Backup shared");
   } catch (e) {
     if (e.name !== "AbortError") toast("✕ Backup failed: " + e.message);
   }
@@ -287,7 +287,9 @@ async function syncNow(asked) {
   let sent = false;
   try {
     // First what another device sent (a server that hands backups back lists the newest), then this one's own.
-    const list = await Sync.listing(conf), theirs = list.backup;
+    const first = S.viewer && asked && !conf.at;       // the browser may be asking whether this page may reach the local network
+    if (first) toast("… Connecting. If the browser asks to reach your local network, allow it.");
+    const list = await Sync.listing(conf, first ? 60000 : undefined), theirs = list.backup;
     let merged = false;
     if (theirs && theirs.sha256 !== conf.got && theirs.sha256 !== conf.sentSha) {
       const f = await Sync.download(conf, "backup", theirs.sha256), obj = JSON.parse(f.text);
@@ -362,6 +364,7 @@ function openSync(back = "files") {
     <div class="col"><button id="syncSave">✓ Save and sync now</button>
       ${syncOn() ? `<button id="syncOff" class="secondary">✕ Turn off</button>` : ""}</div>
     <p class="small">${s.at ? `Last synced ${new Date(s.at).toLocaleString()}.` : "Not synced yet."}</p>`;
+  if (!$("menu").open) $("menu").showModal();      // the big-screen page opens it straight from a button
   $("syncAddr").value = s.addr || "";
   $("syncCode").value = s.code || "";
   $("syncSave").onclick = async () => {

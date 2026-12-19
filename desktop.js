@@ -132,12 +132,6 @@ function sideWalks(side, rows, picked, one) {
   side.querySelectorAll("[data-only]").forEach((b) => { b.onclick = () => { only(b.dataset.only); render(); fitShown(); }; });
   if ($("none")) $("none").onclick = () => { only(null); render(); };
   if ($("fix")) $("fix").onclick = () => { undo = []; if (editWalk(one.w.id)) render(); };
-  if ($("remove")) $("remove").onclick = async () => {
-    if (!confirm(`Remove the walk of ${walkDate(one.w)}? Home sync then removes it on your other devices too.`)) return;
-    await removeWalk(S.walks.find((w) => w.id === one.w.id));
-    render();
-    toast("Walk removed");
-  };
 }
 function detail({ w, st }) {
   const left = map.skipped.size;
@@ -145,7 +139,7 @@ function detail({ w, st }) {
     <p class="small">${st.newM >= 10 ? `${km(st.newM)} walked for the first time.` : "No streets walked for the first time."}
       ${w.source === "seed" ? "Imported with the street map: it can't be changed." : w.track ? "Saved from GPS (dotted trail)." : "Saved from the plan."}
       ${left ? `${left} planned street${left === 1 ? "" : "s"} not walked (dotted).` : ""}</p>
-    ${w.source === "seed" ? "" : `<div class="bar"><button id="fix">✎ Fix this walk</button><button id="remove" class="secondary">✕ Remove it</button></div>`}</div>`;
+    ${w.source === "seed" ? "" : `<div class="bar"><button id="fix">✎ Fix this walk</button></div>`}</div>`;
 }
 
 const PAINT = "<b>Shift + drag</b> does several streets at once. <b>Ctrl + Z</b> takes the last change back.";
