@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 34;   // kept equal to version.json by ship
+const BUILD = 35;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -745,8 +745,9 @@ async function importFile(file) {
 // synced: fetched by home sync after a tap on "Get it" (no second question, and the map layer stays as it is).
 // The hash is kept so home sync knows which files this phone already has.
 // Merge a backup (a file, or the newest one from home sync): walks, pins and marked streets by id, the copy saved
-// later winning; settings only where this device has none. Returns what changed.
-async function mergeExport(obj) {
+// later winning; settings only where this device has none, and only from a file (a restore): through home sync each
+// device keeps its own, so a length or a moved home tried on one never replans the other. Returns what changed.
+async function mergeExport(obj, withSettings = true) {
   const stamp = () => JSON.stringify([S.walks, S.pins, S.blocked].map((l) => l.map((x) => [x.id, x.savedAt])));
   const before = S.walks.length, was = stamp();
   S.walks = Store.mergeWalks(S.walks, obj.walks);
@@ -757,7 +758,7 @@ async function mergeExport(obj) {
   if (S.g && planBlocked()) { delete S.meta.plan; makePlan(false); }
   await saveWalks();
   await savePins();
-  const more = Store.missingSettings(S.meta, obj.settings), n = Object.keys(more).length;
+  const more = withSettings ? Store.missingSettings(S.meta, obj.settings) : {}, n = Object.keys(more).length;
   Object.assign(S.meta, more);
   if (more.home || more.walkMin) delete S.meta.plan;      // tonight's loop had another start or length
   await saveMeta();
@@ -817,8 +818,9 @@ async function syncNow(asked) {
     let merged = false;
     if (theirs && theirs.sha256 !== conf.got && theirs.sha256 !== conf.sentSha) {
       const f = await Sync.download(conf, "backup", theirs.sha256), obj = JSON.parse(f.text);
-      if (!syncBusy() && Store.fileKind(obj) === "export") {
-        merged = (await mergeExport(obj)).changed;
+      if (syncBusy()) return;          // a walk or a fix began meanwhile: sending now would hide their backup behind this one
+      if (Store.fileKind(obj) === "export") {
+        merged = (await mergeExport(obj, false)).changed;
         if (S.meta.sync) S.meta.sync.got = theirs.sha256;
         await saveMeta();
       }
