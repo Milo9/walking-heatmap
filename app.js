@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 37;   // kept equal to version.json by ship
+const BUILD = 38;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -122,7 +122,7 @@ function lengthRow() {
     <button id="lenLess" class="secondary" aria-label="Shorter"${min <= Planner.LENGTH_MIN ? " disabled" : ""}>−</button>
     <span>about <b>${min} min</b><br>${km(targetM())}</span>
     <button id="lenMore" class="secondary" aria-label="Longer"${min >= Planner.LENGTH_MAX ? " disabled" : ""}>＋</button>
-    <button id="lenUsual" class="secondary"${S.meta.walkMin ? "" : " disabled"}>${S.meta.walkMin ? "" : "✔ "}Usual</button></div>`;
+    <button id="lenUsual" class="secondary"${S.meta.walkMin ? "" : " disabled"}>${S.meta.walkMin ? "" : "✓ "}Usual</button></div>`;
 }
 function lengthControls() {
   const min = Planner.minutesFor(targetM());
@@ -175,7 +175,7 @@ async function tapSpot(x, y) {
       setSpots(list);
       S.plan = before; S.avoid = avoid;
       if (before) S.meta.plan = { day: todayKey(), steps: savedSteps() };
-      toast("✖ No way to walk there from home");
+      toast("✕ No way to walk there from home");
     } else {
       spotUndo = { key: e.key, plan: before, avoid };
       toast(`◆ Tonight's walk now passes ${e.name || "that spot"}`);
@@ -194,7 +194,7 @@ async function clearSpots() {
   await saveMeta();
   toast("◆ Spots cleared");
 }
-const CLEAR = `<button id="clearSpots" class="link">✖ Clear spots</button>`;
+const CLEAR = `<button id="clearSpots" class="link">✕ Clear spots</button>`;
 function spotLine(p) {
   const n = spotIds().length;
   if (!n) return "Tap a street on the map to send the walk past it.";
@@ -281,7 +281,7 @@ function render() {
       <h2 class="fold" id="foldBtn">${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${p.minutes} min</h2>
       <p class="small">${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} new${p.houses ? `, about ${p.houses} houses` : ""}, ${p.turns.length} turns.</p>
       ${isTour ? "" : `<p class="small">${spotLine(p)}</p>`}
-      <div class="row tight"><button id="startWalk">▶ Start</button><button id="walked" class="secondary">✔ Walked it</button>
+      <div class="row tight"><button id="startWalk">▶ Start</button><button id="walked" class="secondary">✓ Walked it</button>
         <button id="showTurns" class="secondary">☰ Turns</button></div>
       <div class="row tight">${isTour
         ? `<button id="newStreets" class="secondary">↻ New streets</button>${p.skipped.length ? `<button id="longer" class="secondary">＋ Longer</button>` : ""}`
@@ -314,7 +314,7 @@ function render() {
         <p class="small" id="walkInfo"></p>
         <div class="row tight"><button id="finish">■ Finish</button>${S.walk.sim ? "" : `<button id="pinHere" class="secondary">★ Pin display</button>`}
         <button id="recentre" class="secondary">◎ Centre</button>
-        <button id="cancelWalk" class="secondary" aria-label="Cancel walk">✖</button></div>
+        <button id="cancelWalk" class="secondary" aria-label="Cancel walk">✕</button></div>
         <div class="row tight"><button id="replan" class="secondary">↻ New route from here</button></div>
         ${S.walk.sim ? `<div class="row tight"><button id="simSpeed" class="secondary">⏩ ${S.walk.sim.speed}×</button>
           <button id="simPause" class="secondary">⏸ Stop</button><button id="simDetour" class="secondary">↪ Detour</button>
@@ -351,9 +351,9 @@ function render() {
       ${gpsNote(e.gps)}
       <p class="small">${e.tool === "block" ? "Tap a street that can't be walked (private, closed). It gets crosses and is never planned again; tap again to undo."
         : "White = will be saved as walked. Tap a street to add or remove it."}${left && e.tool !== "block" ? ` ${left} planned street${left === 1 ? " was" : "s were"} left out (dotted): if one can't be walked at all, mark it.` : ""}<span class="wideOnly"> Shift + drag paints along several streets.</span></p>
-      <div class="row tight"><button id="toolWalked" class="${e.tool === "block" ? "secondary" : ""}">${e.tool === "block" ? "" : "✔ "}Tap = walked</button>
-        <button id="toolBlock" class="${e.tool === "block" ? "" : "secondary"}">${e.tool === "block" ? "✔ " : ""}✕ Tap = can't walk here</button></div>
-      <div class="row"><button id="saveWalk">${e.sim ? "✔ Done (simulated, not saved)" : "✔ Save walk"}</button>${e.sim ? "" : `<button id="discard" class="secondary">${e.walk ? "✖ Cancel" : "✖ Don't save"}</button>`}</div>`;
+      <div class="row tight"><button id="toolWalked" class="${e.tool === "block" ? "secondary" : ""}">${e.tool === "block" ? "" : "✓ "}Tap = walked</button>
+        <button id="toolBlock" class="${e.tool === "block" ? "" : "secondary"}">${e.tool === "block" ? "✓ " : ""}✕ Tap = can't walk here</button></div>
+      <div class="row"><button id="saveWalk">${e.sim ? "✓ Done (simulated, not saved)" : "✓ Save walk"}</button>${e.sim ? "" : `<button id="discard" class="secondary">${e.walk ? "✕ Cancel" : "✕ Don't save"}</button>`}</div>`;
     $("saveWalk").onclick = saveEdit;
     $("toolWalked").onclick = () => { e.tool = "walked"; render(); };
     $("toolBlock").onclick = () => { e.tool = "block"; render(); };
@@ -364,28 +364,28 @@ function render() {
   } else if (S.mode === "home") {
     sheet.innerHTML = `<h2>⌂ Move home</h2>
       <p class="small">Tap the map where home is. The ring snaps to the nearest street corner.</p>
-      <div class="row"><button id="homeDone" class="secondary">✖ Cancel</button></div>`;
+      <div class="row"><button id="homeDone" class="secondary">✕ Cancel</button></div>`;
     $("homeDone").onclick = () => toPlan(false);
   } else if (S.mode === "gates") {
     const n = (S.meta.gates || []).length;
     sheet.innerHTML = `<h2>▣ Start and end points: ${n || "home"}</h2>
       <p class="small">${!n ? "Every way out of your complex or driveway: tap the corner where it meets the street. Walks then start and end at one of them instead of at home."
-        : closedOff() ? "✔ Walks start and end at these corners, and the streets between them and home are left out. Tap a ▣ to remove it."
+        : closedOff() ? "✓ Walks start and end at these corners, and the streets between them and home are left out. Tap a ▣ to remove it."
         : "Walks start and end at these corners, but there is another way out, so a loop may still go past home. Tap that corner too, if you want it closed off."}</p>
-      <div class="row"><button id="gatesDone">✔ Done</button>${n ? `<button id="gatesClear" class="secondary">✖ Back to home</button>` : ""}</div>`;
+      <div class="row"><button id="gatesDone">✓ Done</button>${n ? `<button id="gatesClear" class="secondary">✕ Back to home</button>` : ""}</div>`;
     $("gatesDone").onclick = () => toPlan(false);
     if (n) $("gatesClear").onclick = () => setGates([]);
   } else if (S.mode === "blocked") {
     const n = map.blocked.size;
     sheet.innerHTML = `<h2>✕ Can't walk here: ${n} street${n === 1 ? "" : "s"}</h2>
       <p class="small">Tap a street that can't be walked (private, closed). It gets crosses and is never planned again. Tap it again to undo.<span class="wideOnly"> Shift + drag paints along several streets.</span></p>
-      <div class="row"><button id="blockedDone">✔ Done</button></div>`;
+      <div class="row"><button id="blockedDone">✓ Done</button></div>`;
     $("blockedDone").onclick = () => toPlan(false);
   } else if (S.mode === "pins") {
     const n = livePins().length;
     sheet.innerHTML = `<h2>★ Display pins: ${n}</h2>
       <p class="small">Tap the map to pin a great display. Tap a ★ to remove it.</p>
-      <div class="row"><button id="pinsDone">✔ Done</button></div>`;
+      <div class="row"><button id="pinsDone">✓ Done</button></div>`;
     $("pinsDone").onclick = () => toPlan(false);
   } else if (S.mode === "history") {
     if (picked) {
@@ -394,7 +394,7 @@ function render() {
       sheet.innerHTML = `<h2>${walkDate(w)} · ${km(st.m)}</h2>
         <p>${st.newM >= 10 ? `${km(st.newM)} walked for the first time.` : "No streets walked for the first time."} ${how}${map.skipped.size ? ` ${map.skipped.size} planned street${map.skipped.size === 1 ? " was" : "s were"} not walked (dotted).` : ""}</p>
         ${w.source === "seed" ? "" : `<div class="row"><button id="histFix" class="secondary">✎ Fix this walk</button></div>`}
-        <div class="row"><button id="histBack" class="secondary">← All walks</button><button id="histDone" class="secondary">✔ Done</button></div>`;
+        <div class="row"><button id="histBack" class="secondary">← All walks</button><button id="histDone" class="secondary">✓ Done</button></div>`;
       $("histBack").onclick = () => { S.hist.sel = null; render(); };
       if ($("histFix")) $("histFix").onclick = () => fixWalk(w.id);
     } else {
@@ -407,7 +407,7 @@ function render() {
           ${rows.length > shown.length ? `<li><button id="histMore" class="link">Show more</button></li>` : ""}</ul>`
         : "<p>No walks saved yet.</p>"}
         <p class="small">Tap a walk to see it on the map. "New" = streets walked for the first time.</p>
-        <div class="row"><button id="histDone" class="secondary">✔ Done</button></div>`;
+        <div class="row"><button id="histDone" class="secondary">✓ Done</button></div>`;
       sheet.querySelectorAll(".hist [data-id]").forEach((b) => { b.onclick = () => showWalk(b.dataset.id); });
       if ($("histMore")) $("histMore").onclick = () => { S.hist.limit += 40; render(); };
     }
@@ -417,19 +417,19 @@ function render() {
     const walks = Planner.walksToIds(S.g, liveWalks());
     const n = walks.filter((w) => Date.parse(w.date) >= since).length;
     const c = Planner.coverage(S.g, walks, since, COVER_M);
-    const pick = (key, label) => `<button id="heat-${key}" class="${heatRange() === key ? "" : "secondary"}">${heatRange() === key ? "✔ " : ""}${label}</button>`;
+    const pick = (key, label) => `<button id="heat-${key}" class="${heatRange() === key ? "" : "secondary"}">${heatRange() === key ? "✓ " : ""}${label}</button>`;
     sheet.innerHTML = `<h2>◐ Heatmap</h2>
       <div class="row">${pick("7", "7 days")}${pick("90", "90 days")}${pick("all", "All")}</div>
       <p>${n} walk${n === 1 ? "" : "s"}. Side streets walked within ${COVER_M / 1000} km of home: ${Math.round(c.share * 100)}% (${km(c.done)} of ${km(c.total)}).</p>
       <p class="small">Brighter and thicker = walked more often. Tonight's map shows the same range; plans still use every walk.</p>
-      <div class="row"><button id="heatDone" class="secondary">✔ Done</button></div>`;
+      <div class="row"><button id="heatDone" class="secondary">✓ Done</button></div>`;
     for (const key of ["7", "90", "all"]) $(`heat-${key}`).onclick = () => { S.meta.heatRange = key; saveMeta(); render(); };
     $("heatDone").onclick = () => toPlan(false);
   } else if (S.mode === "saved") {
     const safe = syncOn() && !unbackedCount();
-    sheet.innerHTML = safe ? `<h2>✔ Walk saved</h2>
+    sheet.innerHTML = safe ? `<h2>✓ Walk saved</h2>
       <p>A backup was sent home.</p>
-      <div class="row"><button id="later">✔ Done</button></div>` : `<h2>✔ Walk saved</h2>
+      <div class="row"><button id="later">✓ Done</button></div>` : `<h2>✓ Walk saved</h2>
       <p>This phone holds the only copy. Send a backup to yourself now?</p>
       <div class="row"><button id="backup1">⇪ Share backup</button><button id="later" class="secondary">Later</button></div>`;
     if (!safe) $("backup1").onclick = async () => { await backup(); toPlan(true); };
@@ -551,7 +551,7 @@ function replanWalk() {
   const p = Planner.replan(S.g, { steps: S.plan.steps, at: { step: w.progress, m: w.into }, on: w.on, begin, x, y, before, walked, now,
     leftM: w.totalM - (now - w.started) / 1000 * Planner.PACE_MPS, stops: spotIds(), walks: Planner.walksToIds(S.g, liveWalks()),
     seed: (Date.now() & 0xffff) + w.tails.length * 7919, avoid: w.tails });
-  if (!p) return toast("✖ No way home found from here; the route stays");
+  if (!p) return toast("✕ No way home found from here; the route stays");
   w.tails.push(p.tailSet);
   S.plan = p;
   w.progress = p.at.step; w.into = p.at.m;
@@ -879,7 +879,7 @@ async function saveEdit() {
     S.edit = null;
     S.mode = "history"; S.hist.sel = fixed.id;
     render();
-    toast("✔ Walk fixed");
+    toast("✓ Walk fixed");
     lastSync = 0;
     syncNow(false);
     return;
@@ -909,9 +909,9 @@ async function backup() {
     else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
     S.meta.lastBackupAt = now;
     await saveMeta();
-    toast("✔ Backup shared");
+    toast("✓ Backup shared");
   } catch (e) {
-    if (e.name !== "AbortError") toast("✖ Backup failed: " + e.message);
+    if (e.name !== "AbortError") toast("✕ Backup failed: " + e.message);
   }
   render();
 }
@@ -945,7 +945,7 @@ async function mergeExport(obj, withSettings = true) {
 }
 async function importText(text, sha, synced) {
   let obj;
-  try { obj = JSON.parse(text); } catch { return toast("✖ That isn't a walks file"); }
+  try { obj = JSON.parse(text); } catch { return toast("✕ That isn't a walks file"); }
   const kind = Store.fileKind(obj);
   if (kind === "seed") {
     if (!synced && S.seed && !confirm("Replace the street map with this seed file? Your saved walks are kept.")) return;
@@ -956,14 +956,14 @@ async function importText(text, sha, synced) {
     S.meta.have = { ...S.meta.have, seed: sha };
     await saveMeta();
     load();
-    toast(`✔ Street map imported: ${obj.edges.length} streets, ${obj.walks.length} past walks`);
+    toast(`✓ Street map imported: ${obj.edges.length} streets, ${obj.walks.length} past walks`);
   } else if (kind === "export") {
     const got = await mergeExport(obj);
-    toast(`✔ Backup merged: ${got.walks} new walk(s)${got.settings ? `, ${got.settings} setting(s) restored` : ""}`);
+    toast(`✓ Backup merged: ${got.walks} new walk(s)${got.settings ? `, ${got.settings} setting(s) restored` : ""}`);
   } else if (kind === "imagery") {
-    if (!Imagery.check(obj)) return toast("✖ That satellite file is incomplete");
-    if (!S.seed) return toast("✖ Import the street map (seed file) first");
-    if (!Imagery.sameOrigin(obj, S.seed)) return toast("✖ These photos were made for a different street map");
+    if (!Imagery.check(obj)) return toast("✕ That satellite file is incomplete");
+    if (!S.seed) return toast("✕ Import the street map (seed file) first");
+    if (!Imagery.sameOrigin(obj, S.seed)) return toast("✕ These photos were made for a different street map");
     const tiles = {};
     for (const [k, b64] of Object.entries(obj.tiles)) tiles[k] = new Blob([Imagery.bytes(b64)], { type: "image/jpeg" });
     S.imagery = { ...obj, tiles };
@@ -973,8 +973,8 @@ async function importText(text, sha, synced) {
     S.meta.have = { ...S.meta.have, imagery: sha };
     await saveMeta();
     render();
-    toast(`✔ Satellite photos imported (${Object.keys(tiles).length} tiles)`);
-  } else toast("✖ Not a walks seed, backup or satellite file");
+    toast(`✓ Satellite photos imported (${Object.keys(tiles).length} tiles)`);
+  } else toast("✕ Not a walks seed, backup or satellite file");
 }
 
 // ---------- home sync ----------
@@ -1018,13 +1018,13 @@ async function syncNow(asked) {
     offered = kinds.length ? { list, kinds } : null;
     if (asked) {
       declined = "";
-      toast(`✔ Synced: ${merged ? "changes from another device merged, " : ""}${sent ? "backup sent" : "backup up to date"}${offered ? "" : ", no new map files"}`);
-    } else if (merged) toast("✔ Changes from another device merged");
-    else if (sent) toast("✔ Backup sent home");
+      toast(`✓ Synced: ${merged ? "changes from another device merged, " : ""}${sent ? "backup sent" : "backup up to date"}${offered ? "" : ", no new map files"}`);
+    } else if (merged) toast("✓ Changes from another device merged");
+    else if (sent) toast("✓ Backup sent home");
     showOffer();
   } catch (e) {
-    if (asked) toast(e.kind === "away" ? "✖ No answer. Are you on your home Wi-Fi?" : `✖ Sync failed: ${e.message}`);
-    else if (e.kind === "passcode") toast("✖ Home sync: the passcode is wrong");
+    if (asked) toast(e.kind === "away" ? "✕ No answer. Are you on your home Wi-Fi?" : `✕ Sync failed: ${e.message}`);
+    else if (e.kind === "passcode") toast("✕ Home sync: the passcode is wrong");
   } finally { syncing = false; }
   if (sent && (S.mode === "plan" || S.mode === "saved")) render();      // the "not backed up" lines go
 }
@@ -1051,7 +1051,7 @@ async function getOffered() {
       await importText(f.text, f.sha, true);
     }
   } catch (e) {
-    toast(e.kind === "away" ? "✖ The connection to home was lost. Try Sync again." : `✖ Sync failed: ${e.message}`);
+    toast(e.kind === "away" ? "✕ The connection to home was lost. Try Sync again." : `✕ Sync failed: ${e.message}`);
   } finally { syncing = false; }
 }
 function openSync() {
@@ -1064,8 +1064,8 @@ function openSync() {
       autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></p>
     <p><input id="syncCode" class="text" type="text" placeholder="passcode" aria-label="Passcode"
       autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></p>
-    <div class="col"><button id="syncSave">✔ Save and sync now</button>
-      ${syncOn() ? `<button id="syncOff" class="secondary">✖ Turn off</button>` : ""}</div>
+    <div class="col"><button id="syncSave">✓ Save and sync now</button>
+      ${syncOn() ? `<button id="syncOff" class="secondary">✕ Turn off</button>` : ""}</div>
     <p class="small">${s.at ? `Last synced ${new Date(s.at).toLocaleString()}.` : "Not synced yet."}</p>`;
   $("syncAddr").value = s.addr || "";
   $("syncCode").value = s.code || "";
@@ -1159,7 +1159,7 @@ function openMenu() {
   $("menuBody").innerHTML = `
     <p class="menuLabel">Map layer</p>
     <div class="swatches">${LAYERS.map(([k, name]) => `<button class="secondary" data-layer="${k}"${k === "satellite" && !photos()
-      ? " disabled" : ""}>${k === shownLayer() ? "✔ " : ""}${name}</button>`).join("")}</div>
+      ? " disabled" : ""}>${k === shownLayer() ? "✓ " : ""}${name}</button>`).join("")}</div>
     ${photos() ? "" : `<p class="small">Satellite needs a satellite photo file: import it under Files.</p>`}
     <div class="col">
       ${S.g && !busy ? `<button id="mHeat" class="secondary">◐ Heatmap</button>` : ""}
@@ -1177,8 +1177,8 @@ function openMenu() {
     <p class="menuLabel">Settings</p>
     <p class="small">Footprints colour:</p>
     <div class="swatches">${TRAIL_COLOURS.map(([name, c]) => `<button class="secondary" data-colour="${c}">
-      <i style="background:${c}"></i>${c === trailColour() ? "✔ " : ""}${name}</button>`).join("")}
-      <label class="btn secondary"><i style="background:${trailColour()}"></i>${TRAIL_COLOURS.some(([, c]) => c === trailColour()) ? "" : "✔ "}Other…
+      <i style="background:${c}"></i>${c === trailColour() ? "✓ " : ""}${name}</button>`).join("")}
+      <label class="btn secondary"><i style="background:${trailColour()}"></i>${TRAIL_COLOURS.some(([, c]) => c === trailColour()) ? "" : "✓ "}Other…
         <input type="color" id="mColour" value="${trailColour()}"></label></div>
     <div class="col">
       <button id="mSound" class="secondary">${turnSound() ? "🔔 Sound before turns: on" : "🔕 Sound before turns: off"}</button>

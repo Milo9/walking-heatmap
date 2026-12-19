@@ -3,7 +3,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const OK = "✔", BAD = "✖", WAIT = "…";
+const OK = "✓", BAD = "✕", WAIT = "…";
 const results = {};
 
 // --- tiny IndexedDB key-value store ---

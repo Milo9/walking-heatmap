@@ -224,7 +224,7 @@
       ctx.fillRect(0, 0, this.c.clientWidth, this.c.clientHeight);
       if (!g) return;
       ctx.lineCap = "round"; ctx.lineJoin = "round";
-      const zoom = Math.max(0.6, Math.min(2, this.view.scale / 0.35));
+      const zoom = Math.max(0.6, Math.min(2, this.view.scale / 0.35)), marks = this._marks();
       const photos = this.photosOn(), vis = this._visible();
       if (photos) this._drawPhotos();
       else if (this.base && this.layer !== "plain") this._drawBase();
@@ -282,15 +282,7 @@
           for (const xy of ahead) this._path(xy), ctx.stroke();
         }
         ctx.setLineDash([]);
-        for (const t of this.plan.turns) {
-          if (t.step <= k) continue;
-          const [sx, sy] = this.toScreen(t.at[0], t.at[1]);
-          ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.arc(sx, sy, 11, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
-          ctx.fillStyle = "#101318"; ctx.font = "bold 12px system-ui, sans-serif";
-          ctx.textAlign = "center"; ctx.textBaseline = "middle";
-          ctx.fillText(String(t.n), sx, sy + 0.5);
-        }
+        for (const m of marks.turns) this._pill(m);
       }
       if (this.track.length > 1) {         // GPS trail (footprints): thin dots in the chosen colour
         ctx.globalAlpha = 0.9; ctx.strokeStyle = this.trailColour; ctx.lineWidth = 2.2; ctx.setLineDash([1, 5]);
@@ -301,7 +293,7 @@
       const [hx, hy] = this.toScreen(...g.nodes[g.home]);   // home: hollow ring
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4; ctx.fillStyle = "#14171e";
       ctx.beginPath(); ctx.arc(hx, hy, 9, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
-      for (const [x, y, text] of this.gates) this._square(...this.toScreen(x, y), text);
+      for (const m of marks.gates) this._square(m);
       if (this.pos) {                      // you: solid dot with rings, plus accuracy circle
         const [px, py] = this.toScreen(this.pos.x, this.pos.y);
         ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 1.5;
@@ -452,14 +444,16 @@
 
     // What labels must keep off: tonight's route, turn numbers, footprints, pins, home and the walker.
     _busy(W, H) {
+      const marks = this._marks();
       const occ = new Basemap.Occupancy(W, H), zoom = Math.max(0.6, Math.min(2, this.view.scale / 0.35));
       const scr = (xy) => { const out = []; for (let i = 0; i < xy.length; i += 2) out.push(...this.toScreen(xy[i], xy[i + 1])); return out; };
       if (this.plan) {
         for (const s of this.plan.steps) occ.line(scr(this.g.edges[s.e].xy), 4 * zoom + 2);
-        for (const t of this.plan.turns) occ.circle(...this.toScreen(t.at[0], t.at[1]), 13);
+        for (const m of marks.turns) occ.line([m.x - m.w + 11, m.y, m.x + m.w - 11, m.y], 13);
       }
       if (this.track.length > 1) occ.line(scr(this.track.flat()), 3);
-      for (const [x, y] of [...this.pins, ...this.spots, ...this.gates]) occ.circle(...this.toScreen(x, y), 13);
+      for (const [x, y] of [...this.pins, ...this.spots]) occ.circle(...this.toScreen(x, y), 13);
+      for (const m of marks.gates) occ.circle(m.x, m.y, m.w + 2);
       if (this.g) occ.circle(...this.toScreen(...this.g.nodes[this.g.home]), 12);
       if (this.pos) occ.circle(...this.toScreen(this.pos.x, this.pos.y), this.heading !== null ? 26 : 12);
       return occ;
@@ -475,8 +469,50 @@
       ctx.restore();
     }
 
-    _square(cx, cy, text) {
-      const ctx = this.ctx, w = text.length > 1 ? 17 : 11;
+    // Where the turn numbers and the S/E labels go on screen ({ x, y, w: half width, text }). Turns at one corner share a
+    // marker ("4·7"); a label that would cover a marker moves beside it, and ax, ay keep the corner it belongs to.
+    _marks() {
+      const turns = [], k = this.done ? this.done.step : -1;
+      for (const t of this.plan ? this.plan.turns : []) {
+        if (t.step <= k) continue;
+        const [x, y] = this.toScreen(t.at[0], t.at[1]), same = turns.find((m) => Math.hypot(m.x - x, m.y - y) < 6);
+        if (same) { same.text += "·" + t.n; same.w = 5 + 3.8 * same.text.length; } else turns.push({ x, y, w: 11, text: String(t.n) });
+      }
+      const at = (p, w) => { const [x, y] = this.toScreen(p[0], p[1]); return { x, y, w }; };
+      const taken = [...turns, ...this.spots.map((p) => at(p, 13)), ...(this.g ? [at(this.g.nodes[this.g.home], 11)] : [])];
+      const gates = this.gates.map(([gx, gy, text]) => {
+        const [ax, ay] = this.toScreen(gx, gy), w = text.length > 1 ? 17 : 11;
+        const over = (x, y) => taken.reduce((sum, m) => sum + Math.max(0, w + m.w + 3 - Math.abs(m.x - x)) * Math.max(0, 25 - Math.abs(m.y - y)), 0);
+        let best = { x: ax, y: ay, over: over(ax, ay) };
+        if (text) for (const d of [30, 44]) for (let i = 0; i < 8 && best.over > 0; i++) {
+          const x = ax + (d + w - 11) * Math.cos(i * Math.PI / 4), y = ay - d * Math.sin(i * Math.PI / 4), o = over(x, y);
+          if (o < best.over) best = { x, y, over: o };
+        }
+        const m = { x: best.x, y: best.y, w, text, ax, ay };
+        taken.push(m);
+        return m;
+      });
+      return { turns, gates };
+    }
+
+    _pill({ x, y, w, text }) {
+      const ctx = this.ctx;
+      ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x - w + 11, y, 11, Math.PI / 2, Math.PI * 1.5); ctx.arc(x + w - 11, y, 11, -Math.PI / 2, Math.PI / 2); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#101318"; ctx.font = "bold 12px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(text, x, y + 0.5);
+    }
+
+    _square({ x: cx, y: cy, w, text, ax, ay }) {
+      const ctx = this.ctx;
+      if (cx !== ax || cy !== ay) {          // moved aside: a line to a small square on its corner
+        for (const [style, width] of [["#101318", 6], ["#ffffff", 2.5]]) {
+          ctx.strokeStyle = style; ctx.lineWidth = width; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ax, ay); ctx.stroke();
+        }
+        ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.rect(ax - 5, ay - 5, 10, 10); ctx.fill(); ctx.stroke();
+      }
       ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.rect(cx - w, cy - 11, 2 * w, 22); ctx.fill(); ctx.stroke();
       ctx.fillStyle = "#101318";
