@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 33;   // kept equal to version.json by ship
+const BUILD = 34;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -33,6 +33,7 @@ function applyBlocked() {
   Planner.setBlocked(S.g, blockedIds());
   map.blocked = new Set(blockedIds());
 }
+const plannedIds = (w) => (w.planned || []).map((k) => S.g.keyIndex.get(k)).filter((id) => id !== undefined);
 const planBlocked = () => !!S.plan && S.plan.steps.some((s) => S.g.edges[s.e].blocked);
 async function toggleBlocked(id) {
   const key = S.g.edges[id].key, now = new Date().toISOString();
@@ -161,7 +162,11 @@ function render() {
   showUpBtn();
   const picked = S.mode === "history" && S.hist.sel ? histRows().find((r) => r.w.id === S.hist.sel) : null;
   map.highlight = S.mode === "edit" ? S.edit.edges : picked ? new Set(picked.w.edges) : new Set();
-  const track = S.walk ? S.walk.track : picked && picked.w.track ? picked.w.track : [];
+  const track = S.walk ? S.walk.track : S.mode === "edit" && S.edit.track ? S.edit.track : picked && picked.w.track ? picked.w.track : [];
+  const walkedNow = S.mode === "edit" ? S.edit.edges : picked ? new Set(picked.w.edges) : null;      // planned streets left out of it
+  const plannedNow = S.mode === "edit" ? [...S.edit.planned] : picked ? plannedIds(picked.w) : [];
+  map.skipped = new Set(walkedNow ? plannedNow.filter((id) => !walkedNow.has(id) && !S.g.edges[id].blocked) : []);
+  $("lgSkipped").hidden = !map.skipped.size;
   map.track = track.map((p) => toLocal(p[1], p[2]));
   map.trailColour = trailColour();
   map.layer = shownLayer();
@@ -252,17 +257,20 @@ function render() {
     const m = [...e.edges].reduce((sum, id) => sum + S.g.edges[id].m, 0);
     const left = [...e.planned].filter((id) => !e.edges.has(id) && !S.g.edges[id].blocked).length;
     sheet.innerHTML = `
-      <h2>Check the route: ${km(m)}</h2>
+      <h2>${e.walk ? `Fix ${walkDate(e.walk)}` : "Check the route"}: ${km(m)}</h2>
       ${gpsNote(e.gps)}
       <p class="small">${e.tool === "block" ? "Tap a street that can't be walked (private, closed). It gets crosses and is never planned again; tap again to undo."
-        : "White = will be saved as walked. Tap a street to add or remove it."}${left && e.tool !== "block" ? ` ${left} planned street${left === 1 ? " was" : "s were"} left out: if one can't be walked at all, mark it.` : ""}</p>
+        : "White = will be saved as walked. Tap a street to add or remove it."}${left && e.tool !== "block" ? ` ${left} planned street${left === 1 ? " was" : "s were"} left out (dotted): if one can't be walked at all, mark it.` : ""}<span class="wideOnly"> Shift + drag paints along several streets.</span></p>
       <div class="row tight"><button id="toolWalked" class="${e.tool === "block" ? "secondary" : ""}">${e.tool === "block" ? "" : "✔ "}Tap = walked</button>
         <button id="toolBlock" class="${e.tool === "block" ? "" : "secondary"}">${e.tool === "block" ? "✔ " : ""}✕ Tap = can't walk here</button></div>
-      <div class="row"><button id="saveWalk">${e.sim ? "✔ Done (simulated, not saved)" : "✔ Save walk"}</button>${e.sim ? "" : `<button id="discard" class="secondary">✖ Don't save</button>`}</div>`;
+      <div class="row"><button id="saveWalk">${e.sim ? "✔ Done (simulated, not saved)" : "✔ Save walk"}</button>${e.sim ? "" : `<button id="discard" class="secondary">${e.walk ? "✖ Cancel" : "✖ Don't save"}</button>`}</div>`;
     $("saveWalk").onclick = saveEdit;
     $("toolWalked").onclick = () => { e.tool = "walked"; render(); };
     $("toolBlock").onclick = () => { e.tool = "block"; render(); };
-    if ($("discard")) $("discard").onclick = () => { if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; toPlan(false); } };
+    if ($("discard")) $("discard").onclick = () => {
+      if (e.walk) { S.edit = null; S.mode = "history"; render(); }      // fixing a saved walk: back to it, unchanged
+      else if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; toPlan(false); }
+    };
   } else if (S.mode === "home") {
     sheet.innerHTML = `<h2>⌂ Move home</h2>
       <p class="small">Tap the map where home is. The ring snaps to the nearest street corner.</p>
@@ -271,7 +279,7 @@ function render() {
   } else if (S.mode === "blocked") {
     const n = map.blocked.size;
     sheet.innerHTML = `<h2>✕ Can't walk here: ${n} street${n === 1 ? "" : "s"}</h2>
-      <p class="small">Tap a street that can't be walked (private, closed). It gets crosses and is never planned again. Tap it again to undo.</p>
+      <p class="small">Tap a street that can't be walked (private, closed). It gets crosses and is never planned again. Tap it again to undo.<span class="wideOnly"> Shift + drag paints along several streets.</span></p>
       <div class="row"><button id="blockedDone">✔ Done</button></div>`;
     $("blockedDone").onclick = () => toPlan(false);
   } else if (S.mode === "pins") {
@@ -285,9 +293,11 @@ function render() {
       const { w, st } = picked;
       const how = w.source === "seed" ? "Imported from the walk history file." : w.track ? "Saved from GPS." : "Saved from the plan.";
       sheet.innerHTML = `<h2>${walkDate(w)} · ${km(st.m)}</h2>
-        <p>${st.newM >= 10 ? `${km(st.newM)} walked for the first time.` : "No streets walked for the first time."} ${how}</p>
+        <p>${st.newM >= 10 ? `${km(st.newM)} walked for the first time.` : "No streets walked for the first time."} ${how}${map.skipped.size ? ` ${map.skipped.size} planned street${map.skipped.size === 1 ? " was" : "s were"} not walked (dotted).` : ""}</p>
+        ${w.source === "seed" ? "" : `<div class="row"><button id="histFix" class="secondary">✎ Fix this walk</button></div>`}
         <div class="row"><button id="histBack" class="secondary">← All walks</button><button id="histDone" class="secondary">✔ Done</button></div>`;
       $("histBack").onclick = () => { S.hist.sel = null; render(); };
+      if ($("histFix")) $("histFix").onclick = () => fixWalk(w.id);
     } else {
       const rows = histRows();
       const shown = rows.slice(0, S.hist.limit);
@@ -618,6 +628,34 @@ function startEdit(edges, track, gps) {
   render();
   map.fitPoints([...edges].flatMap((id) => { const xy = S.g.edges[id].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
 }
+// Fix a saved walk (which streets it walked): saved again under the same id, so the newer copy wins on every device.
+function fixWalk(id) {
+  const walk = S.walks.find((w) => w.id === id);
+  if (!walk || walk.source === "seed") return;
+  const ids = (keys) => keys.map((k) => S.g.keyIndex.get(k)).filter((i) => i !== undefined);
+  S.edit = { edges: new Set(ids(walk.edges)), track: walk.track || null, gps: null, tool: "walked", planned: new Set(plannedIds(walk)), walk };
+  S.mode = "edit";
+  render();
+}
+// Shift + drag with a mouse: every street the pointer passes gets what the first one got (added or removed, marked or cleared).
+let paint = null;
+async function onPaint(x, y, first) {
+  if (S.mode !== "edit" && S.mode !== "blocked") return;
+  if (first) paint = { on: null, seen: new Set(), busy: Promise.resolve() };
+  const id = Planner.edgesNear(S.g, x, y, 10 / map.view.scale)[0];
+  if (id === undefined || !paint || paint.seen.has(id)) return;
+  paint.seen.add(id);
+  const marking = S.mode === "blocked" || S.edit.tool === "block", e = S.g.edges[id];
+  if (paint.on === null) paint.on = marking ? !e.blocked : !S.edit.edges.has(id);
+  const on = paint.on;
+  paint.busy = paint.busy.then(async () => {             // one at a time: each mark is saved before the next
+    if (marking) {
+      if (!!e.blocked !== on) await toggleBlocked(id);
+      if (on && S.edit) S.edit.edges.delete(id);
+    } else if (!e.blocked) { if (on) S.edit.edges.add(id); else S.edit.edges.delete(id); }
+    render();
+  });
+}
 async function onMapTap(x, y) {
   if (S.mode === "home") {
     const node = Planner.nodeNear(S.g, x, y);
@@ -656,9 +694,21 @@ async function saveEdit() {
     toPlan(false);
     return;
   }
-  const now = new Date().toISOString();
-  const w = { id: uid("w"), date: now, edges: [...S.edit.edges].map((id) => S.g.edges[id].key),
-    source: S.edit.track ? "walk" : "plan", savedAt: now };
+  const now = new Date().toISOString(), keys = (ids) => [...ids].map((id) => S.g.edges[id].key);
+  if (S.edit.walk) {                 // a saved walk, fixed
+    const fixed = { ...S.edit.walk, edges: keys(S.edit.edges), savedAt: now };
+    S.walks = Store.mergeWalks(S.walks, [fixed]);
+    await saveWalks();
+    S.edit = null;
+    S.mode = "history"; S.hist.sel = fixed.id;
+    render();
+    toast("✔ Walk fixed");
+    lastSync = 0;
+    syncNow(false);
+    return;
+  }
+  const w = { id: uid("w"), date: now, edges: keys(S.edit.edges), source: S.edit.track ? "walk" : "plan", savedAt: now };
+  if (S.edit.planned.size) w.planned = keys(S.edit.planned);      // what the plan asked for: a review shows what was left out
   if (S.edit.track && S.edit.track.length) w.track = S.edit.track;
   S.walks = Store.mergeWalks(S.walks, [w]);
   await saveWalks();
@@ -694,6 +744,26 @@ async function importFile(file) {
 }
 // synced: fetched by home sync after a tap on "Get it" (no second question, and the map layer stays as it is).
 // The hash is kept so home sync knows which files this phone already has.
+// Merge a backup (a file, or the newest one from home sync): walks, pins and marked streets by id, the copy saved
+// later winning; settings only where this device has none. Returns what changed.
+async function mergeExport(obj) {
+  const stamp = () => JSON.stringify([S.walks, S.pins, S.blocked].map((l) => l.map((x) => [x.id, x.savedAt])));
+  const before = S.walks.length, was = stamp();
+  S.walks = Store.mergeWalks(S.walks, obj.walks);
+  S.pins = Store.mergeWalks(S.pins, obj.pins || []);
+  S.blocked = Store.mergeWalks(S.blocked, Store.cleanBlocked(obj.blocked));
+  await Store.put("blocked", S.blocked);
+  applyBlocked();
+  if (S.g && planBlocked()) { delete S.meta.plan; makePlan(false); }
+  await saveWalks();
+  await savePins();
+  const more = Store.missingSettings(S.meta, obj.settings), n = Object.keys(more).length;
+  Object.assign(S.meta, more);
+  if (more.home || more.walkMin) delete S.meta.plan;      // tonight's loop had another start or length
+  await saveMeta();
+  if (n) load(); else render();
+  return { walks: S.walks.length - before, settings: n, changed: was !== stamp() || n > 0 };
+}
 async function importText(text, sha, synced) {
   let obj;
   try { obj = JSON.parse(text); } catch { return toast("✖ That isn't a walks file"); }
@@ -709,21 +779,8 @@ async function importText(text, sha, synced) {
     load();
     toast(`✔ Street map imported: ${obj.edges.length} streets, ${obj.walks.length} past walks`);
   } else if (kind === "export") {
-    const before = S.walks.length;
-    S.walks = Store.mergeWalks(S.walks, obj.walks);
-    S.pins = Store.mergeWalks(S.pins, obj.pins || []);
-    S.blocked = Store.mergeWalks(S.blocked, Store.cleanBlocked(obj.blocked));
-    await Store.put("blocked", S.blocked);
-    applyBlocked();
-    if (S.g && planBlocked()) { delete S.meta.plan; makePlan(false); }
-    await saveWalks();
-    await savePins();
-    const more = Store.missingSettings(S.meta, obj.settings), n = Object.keys(more).length;
-    Object.assign(S.meta, more);
-    if (more.home || more.walkMin) delete S.meta.plan;      // tonight's loop had another start or length
-    await saveMeta();
-    if (n) load(); else render();
-    toast(`✔ Backup merged: ${S.walks.length - before} new walk(s)${n ? `, ${n} setting(s) restored` : ""}`);
+    const got = await mergeExport(obj);
+    toast(`✔ Backup merged: ${got.walks} new walk(s)${got.settings ? `, ${got.settings} setting(s) restored` : ""}`);
   } else if (kind === "imagery") {
     if (!Imagery.check(obj)) return toast("✖ That satellite file is incomplete");
     if (!S.seed) return toast("✖ Import the street map (seed file) first");
@@ -755,24 +812,35 @@ async function syncNow(asked) {
   const conf = { ...S.meta.sync };
   let sent = false;
   try {
+    // First what another device sent (a server that hands backups back lists the newest), then this one's own.
+    const list = await Sync.listing(conf), theirs = list.backup;
+    let merged = false;
+    if (theirs && theirs.sha256 !== conf.got && theirs.sha256 !== conf.sentSha) {
+      const f = await Sync.download(conf, "backup", theirs.sha256), obj = JSON.parse(f.text);
+      if (!syncBusy() && Store.fileKind(obj) === "export") {
+        merged = (await mergeExport(obj)).changed;
+        if (S.meta.sync) S.meta.sync.got = theirs.sha256;
+        await saveMeta();
+      }
+    }
     const now = new Date().toISOString(), file = Store.exportFile(S.walks, S.pins, now, S.meta, S.blocked);
     const print = await Sync.fingerprint(file);
     if ((file.walks.length || file.pins.length || file.blocked.length) && print !== conf.sent) {
-      await Sync.sendBackup(conf, file);
+      const sha = await Sync.sendBackup(conf, file);
       sent = true;
       S.meta.lastBackupAt = now;
-      if (S.meta.sync) S.meta.sync.sent = print;
+      if (S.meta.sync) Object.assign(S.meta.sync, { sent: print, sentSha: sha });
       await saveMeta();
     }
-    const list = await Sync.listing(conf);
     if (S.meta.sync) S.meta.sync.at = new Date().toISOString();
     await saveMeta();
     const kinds = Sync.news(list, S.meta.have);
     offered = kinds.length ? { list, kinds } : null;
     if (asked) {
       declined = "";
-      toast(`✔ Synced: ${sent ? "backup sent" : "backup up to date"}${offered ? "" : ", no new map files"}`);
-    } else if (sent) toast("✔ Backup sent home");
+      toast(`✔ Synced: ${merged ? "changes from another device merged, " : ""}${sent ? "backup sent" : "backup up to date"}${offered ? "" : ", no new map files"}`);
+    } else if (merged) toast("✔ Changes from another device merged");
+    else if (sent) toast("✔ Backup sent home");
     showOffer();
   } catch (e) {
     if (asked) toast(e.kind === "away" ? "✖ No answer. Are you on your home Wi-Fi?" : `✖ Sync failed: ${e.message}`);
@@ -1087,6 +1155,7 @@ async function main() {
   fillScreen();
   window.addEventListener("resize", fillScreen);
   map = new MapView($("map"), onMapTap);
+  map.onPaint = onPaint;
   $("menuBtn").onclick = openMenu;
   $("upBtn").onclick = toggleUp;
   map.onTurn = (deg) => { $("upNeedle").style.transform = `rotate(${-deg}deg)`; };   // the needle keeps pointing north

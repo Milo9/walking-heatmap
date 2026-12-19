@@ -48,7 +48,8 @@ button.float { position: absolute; margin: 0; background: rgba(24, 28, 36, .82);
 #sheet .fold { cursor: pointer; }
 #sheet .fold::after { content: "▾"; opacity: .6; font-size: .9rem; float: right; margin-left: .5rem; }
 #sheet.folded .fold::after { content: "▴"; }
-#sheet.folded > :not(.fold) { display: none; }
+@media (max-width: 899px) { #sheet.folded > :not(.fold) { display: none; } }
+.wideOnly { display: none; }
 .row.tight { gap: .3rem; flex-wrap: nowrap; }
 .row.tight button { padding: .55rem .3rem; font-size: .9rem; white-space: nowrap; min-height: 44px; }
 .row { display: flex; flex-wrap: wrap; gap: .4rem; }
@@ -96,3 +97,16 @@ dialog { background: #232836; color: #eee; border: 0; border-radius: 14px; width
 dialog::backdrop { background: rgba(0, 0, 0, .6); }
 #syncToast { top: max(6.4rem, calc(env(safe-area-inset-top) + 6rem)); }   /* below a short message */
 .lg-x { display: inline-block; margin-right: 6px; padding: 0 3px; border-radius: 3px; background: #101318; color: #fff; font-size: 10px; letter-spacing: 2px; }
+.lg-skip { border-top: 3px dotted #fff; }
+/* Wide screens (a computer): the sheet becomes a side panel and the map takes the rest. */
+@media (min-width: 900px) {
+  body.app { flex-direction: row-reverse; }
+  #sheet { flex: none; width: 23rem; box-sizing: border-box; border-radius: 0; padding: 1rem; overflow: auto; }
+  #sheet .fold { cursor: default; }
+  #sheet .fold::after { content: none; }
+  .row.tight { flex-wrap: wrap; }
+  .hist { max-height: 68vh; }
+  .turns { max-height: 50vh; }
+  .wideOnly { display: inline; }
+  #toast, .notice { left: auto; width: 24rem; }
+}

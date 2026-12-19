@@ -54,6 +54,8 @@
       this.pos = null;
       this.heading = null;            // degrees clockwise from north the walker faces, or null
       this.highlight = new Set();
+      this.skipped = new Set();       // planned streets that were not walked (walk review): thin white dots
+      this.onPaint = null;            // (x, y, first): Shift + drag with a mouse, instead of moving the map
       this.blocked = new Set();       // streets marked as not walkable: drawn with crosses
       this.pins = [];
       this.view = { cx: 0, cy: 0, scale: 0.3 };
@@ -252,6 +254,11 @@
         ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 6 * zoom;
         this._path(g.edges[id].xy); ctx.stroke();
       }
+      for (const [style, width, dash] of [["rgba(16, 19, 24, 0.8)", 5.5, []], ["#ffffff", 2.4, [1, 6]]]) {   // planned, not walked
+        ctx.strokeStyle = style; ctx.lineWidth = width * zoom; ctx.setLineDash(dash.map((d) => d * zoom));
+        for (const id of this.skipped) if (g.edges[id] && vis(g.edges[id].box)) { this._path(g.edges[id].xy); ctx.stroke(); }
+      }
+      ctx.setLineDash([]);
       this._drawBlocked(zoom, vis);
       this._drawLabels();
       if (this.plan) {                     // tonight: white casing, dark dashes inside
@@ -479,7 +486,7 @@
 
     _bind() {
       const c = this.c;
-      let start = null, moved = false, pinch = null;
+      let start = null, moved = false, pinch = null, painting = 0;   // painting: 1 armed (Shift held at the press), 2 under way
       // Whenever a finger lands or lifts, the gesture restarts from the fingers still down and the view as it is now.
       const anchor = () => {
         const p = [...this.pointers.values()];
@@ -491,6 +498,7 @@
         c.setPointerCapture(e.pointerId);
         this.pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
         moved = this.pointers.size > 1;      // two fingers are never a tap
+        painting = e.shiftKey && this.onPaint && this.pointers.size === 1 ? 1 : 0;
         anchor();
       });
       c.addEventListener("pointermove", (e) => {
@@ -506,7 +514,10 @@
         } else if (start && this.pointers.size === 1) {
           const dx = e.offsetX - start.x, dy = e.offsetY - start.y;
           if (Math.hypot(dx, dy) > 6) moved = true;
-          if (moved) {
+          if (moved && painting) {
+            if (painting === 1) { this.onPaint(...this.toWorld(start.x, start.y), true); painting = 2; }
+            this.onPaint(...this.toWorld(e.offsetX, e.offsetY), false);
+          } else if (moved) {
             const [east, south] = this._unturn(dx, dy);
             this.view.cx = start.cx - east / this.view.scale; this.view.cy = start.cy + south / this.view.scale;
             this.follow = false; this.requestDraw();

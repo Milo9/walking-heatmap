@@ -41,9 +41,11 @@
     const body = JSON.stringify(file), want = await sha256(body);
     const got = json(await request(conf, "/api/backups", { method: "POST", body, timeoutMs: 120000 }));
     if (got.sha256 !== want) throw fail("damaged", "the backup arrived damaged");
+    return want;
   }
 
-  // { seed: { size, sha256 }, imagery: {…} }: only the files the server holds.
+  // { seed: { size, sha256 }, imagery: {…}, backup: {…} }: only the files the server holds. backup: the newest backup
+  // any device sent (a server that hands them back lists it), so two devices can pick up each other's changes.
   async function listing(conf) { return json(await request(conf, "/api/files")); }
 
   async function download(conf, kind, want) {
