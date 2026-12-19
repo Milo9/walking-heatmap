@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 39;   // kept equal to version.json by ship
+const BUILD = 40;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -407,7 +407,8 @@ function render() {
           ${rows.length > shown.length ? `<li><button id="histMore" class="link">Show more</button></li>` : ""}</ul>`
         : "<p>No walks saved yet.</p>"}
         <p class="small">Tap a walk to see it on the map. "New" = streets walked for the first time.</p>
-        <div class="row"><button id="histDone" class="secondary">✓ Done</button></div>`;
+        <div class="row">${rows.some(({ w }) => w.source !== "seed") ? `<button id="histUndo" class="secondary">↶ Undo last saved</button>` : ""}<button id="histDone" class="secondary">✓ Done</button></div>`;
+      if ($("histUndo")) $("histUndo").onclick = undoLast;
       sheet.querySelectorAll(".hist [data-id]").forEach((b) => { b.onclick = () => showWalk(b.dataset.id); });
       if ($("histMore")) $("histMore").onclick = () => { S.hist.limit += 40; render(); };
     }
@@ -1056,8 +1057,8 @@ async function getOffered() {
 }
 function openSync() {
   const s = S.meta.sync || {};
+  menuPage("Home sync", "files");
   $("menuBody").innerHTML = `
-    <p class="menuLabel">Home sync</p>
     <p class="small">At home, opening the app sends a backup of your walks to your own server and offers new map files. The address and
       passcode stay on this phone.</p>
     <p><input id="syncAddr" class="text" type="text" inputmode="url" placeholder="name.local:8786" aria-label="Server address"
@@ -1141,81 +1142,81 @@ async function setTrailColour(c) {
   await saveMeta();
   map.trailColour = c;
   map.draw();
-  openMenu();                        // redraw the menu so the tick moves
+  openMenu("settings");              // redraw the page so the tick moves
 }
-function openMenu() {
+// The title line; back: the page ‹ Back leads to ("" = the first one), or null on the first page.
+function menuPage(title, back) {
+  $("menuTitle").textContent = title;
+  $("menuBack").hidden = back === null;
+  $("menuBack").onclick = () => openMenu(back);
+  $("menu").scrollTop = 0;
+}
+// The first page has what a walk needs; "settings" and "files" hold the rest.
+function openMenu(page = "") {
   const busy = S.mode === "walk" || S.mode === "edit";     // mid-walk or checking: no switching to another screen
-  const n = liveWalks().filter((w) => w.source !== "seed").length;
-  let stats = "";
-  if (S.g) {
-    const walks = Planner.walksToIds(S.g, liveWalks());
-    const now = Date.now();
-    const c = (since) => Planner.coverage(S.g, walks, since, COVER_M);
-    const all = c(0), week = c(now - 7 * DAY), season = c(now - 90 * DAY);
-    const pct = (x) => Math.round(x.share * 100) + "%";
-    stats = `Side streets walked within ${COVER_M / 1000} km of home: last 7 days ${pct(week)}, last 90 days ${pct(season)}, ever ${pct(all)} (${km(all.done)} of ${km(all.total)}).<br>`;
+  const screens = S.g && !busy, item = (id, text, on = true) => (on ? `<button id="${id}" class="secondary">${text}</button>` : "");
+  if (page === "settings") {
+    const n = liveWalks().filter((w) => w.source !== "seed").length;
+    menuPage("Settings", "");
+    $("menuBody").innerHTML = `
+      <div class="grid">${item("mHome", "⌂ Move home", screens)}${item("mGates", `▣ Start and end${S.meta.gates ? ` (${S.meta.gates.length})` : ""}`, screens)}</div>
+      <div class="col">${item("mSound", turnSound() ? "🔔 Sound before turns: on" : "🔕 Sound before turns: off")}</div>
+      <p class="menuLabel">Footprints colour</p>
+      <div class="swatches">${TRAIL_COLOURS.map(([name, c]) => `<button class="secondary" data-colour="${c}">
+        <i style="background:${c}"></i>${c === trailColour() ? "✓ " : ""}${name}</button>`).join("")}
+        <label class="btn secondary"><i style="background:${trailColour()}"></i>${TRAIL_COLOURS.some(([, c]) => c === trailColour()) ? "" : "✓ "}Other…
+          <input type="color" id="mColour" value="${trailColour()}"></label></div>
+      <p class="menuLabel">Testing</p>
+      <div class="grid">${item("mSim", "🧪 Simulate a walk", S.mode === "plan" && S.plan)}<a class="btn secondary" href="check.html">Device check</a></div>
+      <p class="small">${n} walk${n === 1 ? "" : "s"} saved in the app · build ${BUILD}</p>`;
+  } else if (page === "files") {
+    menuPage("Backup and files", "");
+    $("menuBody").innerHTML = `<div class="col">
+      ${item("mSync", `⇄ Home sync: ${syncOn() ? "on" : "off"}`, !busy)}
+      ${item("mBackup", "⇪ Share a backup")}
+      ${item("mImport", "⇩ Import a file", !busy)}</div>
+      ${busy ? "" : `<p class="small">Import takes a street map (seed), a backup or satellite photos.</p>`}`;
+  } else {
+    menuPage("Menu", null);
+    $("menuBody").innerHTML = `
+      <div class="swatches">${LAYERS.map(([k, name]) => `<button class="secondary" data-layer="${k}"${k === "satellite" && !photos()
+        ? " disabled" : ""}>${k === shownLayer() ? "✓ " : ""}${name}</button>`).join("")}</div>
+      ${screens ? `<div class="grid">${item("mHeat", "◐ Heatmap")}${item("mHistory", `🗓 Past walks (${liveWalks().length})`)}
+        ${item("mPins", `★ Displays (${livePins().length})`)}${item("mBlocked", `✕ Can't walk (${map.blocked.size})`)}</div>` : ""}
+      <div class="col menuMore">${item("mSettings", "⚙\uFE0E Settings <span>›</span>")}${item("mFiles", "⇄ Backup and files <span>›</span>")}</div>`;
   }
-  // Most used first: the layer switch, then screens; files, settings and rare items below; stats last.
-  $("menuBody").innerHTML = `
-    <p class="menuLabel">Map layer</p>
-    <div class="swatches">${LAYERS.map(([k, name]) => `<button class="secondary" data-layer="${k}"${k === "satellite" && !photos()
-      ? " disabled" : ""}>${k === shownLayer() ? "✓ " : ""}${name}</button>`).join("")}</div>
-    ${photos() ? "" : `<p class="small">Satellite needs a satellite photo file: import it under Files.</p>`}
-    <div class="col">
-      ${S.g && !busy ? `<button id="mHeat" class="secondary">◐ Heatmap</button>` : ""}
-      ${S.g && !busy ? `<button id="mHistory" class="secondary">🗓 Past walks (${liveWalks().length})</button>` : ""}
-      ${S.g && !busy ? `<button id="mPins" class="secondary">★ Pin great displays (${livePins().length})</button>` : ""}
-      ${S.g && !busy ? `<button id="mBlocked" class="secondary">✕ Streets you can't walk (${map.blocked.size})</button>` : ""}
-      ${S.mode === "plan" && S.plan ? `<button id="mSim" class="secondary">🧪 Simulate tonight's walk</button>` : ""}
-    </div>
-    <p class="menuLabel">Files</p>
-    <div class="col">
-      ${busy ? "" : `<button id="mSync" class="secondary">⇄ Home sync: ${syncOn() ? "on" : "off"}</button>`}
-      ${busy ? "" : `<button id="mImport">⇩ Import a seed, backup or satellite file</button>`}
-      <button id="mBackup" class="secondary">⇪ Share a backup</button>
-    </div>
-    <p class="menuLabel">Settings</p>
-    <p class="small">Footprints colour:</p>
-    <div class="swatches">${TRAIL_COLOURS.map(([name, c]) => `<button class="secondary" data-colour="${c}">
-      <i style="background:${c}"></i>${c === trailColour() ? "✓ " : ""}${name}</button>`).join("")}
-      <label class="btn secondary"><i style="background:${trailColour()}"></i>${TRAIL_COLOURS.some(([, c]) => c === trailColour()) ? "" : "✓ "}Other…
-        <input type="color" id="mColour" value="${trailColour()}"></label></div>
-    <div class="col">
-      <button id="mSound" class="secondary">${turnSound() ? "🔔 Sound before turns: on" : "🔕 Sound before turns: off"}</button>
-      ${S.g && !busy ? `<button id="mHome" class="secondary">⌂ Move home</button>
-        <button id="mGates" class="secondary">▣ Start and end points${S.meta.gates ? ` (${S.meta.gates.length})` : ""}</button>` : ""}
-      <button id="mUndo" class="secondary">↶ Undo the last saved walk</button>
-      <a class="btn secondary" href="check.html">Device check</a>
-    </div>
-    <p class="small">${stats}${n} walk${n === 1 ? "" : "s"} saved in the app · build ${BUILD}</p>`;
-  if ($("mSync")) $("mSync").onclick = openSync;
-  if ($("mImport")) $("mImport").onclick = () => { $("menu").close(); $("fileIn").click(); };
-  if ($("mSim")) $("mSim").onclick = () => { $("menu").close(); startWalk(null, true); };
-  if ($("mHeat")) $("mHeat").onclick = () => { $("menu").close(); S.mode = "heat"; render(); fitEdges([...map.heat.keys()]); };
-  if ($("mHistory")) $("mHistory").onclick = () => { $("menu").close(); S.hist = { sel: null, limit: 40 }; S.mode = "history"; render(); };
-  $("mBackup").onclick = () => { $("menu").close(); backup(); };
-  if ($("mHome")) $("mHome").onclick = () => { $("menu").close(); S.mode = "home"; render(); map.fitRadius(250, ...S.g.nodes[S.g.home]); };
-  if ($("mGates")) $("mGates").onclick = () => { $("menu").close(); S.mode = "gates"; render(); map.fitRadius(250, ...S.g.nodes[S.g.home]); };
-  if ($("mBlocked")) $("mBlocked").onclick = () => { $("menu").close(); S.mode = "blocked"; render(); };
-  if ($("mPins")) $("mPins").onclick = () => { $("menu").close(); S.mode = "pins"; render(); };
-  $("mSound").onclick = async () => {
+  const on = (id, fn) => { if ($(id)) $(id).onclick = fn; };
+  const go = (id, fn) => on(id, () => { $("menu").close(); fn(); });       // leaves the menu
+  const screen = (mode) => () => { S.mode = mode; render(); };
+  on("mSettings", () => openMenu("settings"));
+  on("mFiles", () => openMenu("files"));
+  on("mSync", openSync);
+  go("mImport", () => $("fileIn").click());
+  go("mBackup", backup);
+  go("mSim", () => startWalk(null, true));
+  go("mHeat", () => { screen("heat")(); fitEdges([...map.heat.keys()]); });
+  go("mHistory", () => { S.hist = { sel: null, limit: 40 }; screen("history")(); });
+  go("mPins", screen("pins"));
+  go("mBlocked", screen("blocked"));
+  go("mHome", () => { screen("home")(); map.fitRadius(250, ...S.g.nodes[S.g.home]); });
+  go("mGates", () => { screen("gates")(); map.fitRadius(250, ...S.g.nodes[S.g.home]); });
+  on("mSound", async () => {
     S.meta.turnSound = !turnSound();
     await saveMeta();
     if (turnSound()) { unlockAudio(); chime(); }   // a sample, so the volume can be checked
-    openMenu();
-  };
-  $("mUndo").onclick = async () => {
-    const last = [...S.walks].reverse().find((w) => w.source !== "seed" && !w.deleted);
-    if (!last || !confirm(`Remove the walk saved ${new Date(last.date).toLocaleString()}?`)) return;
-    S.walks = Store.mergeWalks(S.walks, [{ ...last, deleted: true, savedAt: new Date().toISOString() }]);
-    await saveWalks();
-    $("menu").close();
-    render();
-  };
+    openMenu("settings");
+  });
   $("menuBody").querySelectorAll("[data-layer]").forEach((b) => { b.onclick = () => setLayer(b.dataset.layer); });   // closes the menu
   $("menuBody").querySelectorAll("[data-colour]").forEach((b) => { b.onclick = () => setTrailColour(b.dataset.colour); });
-  $("mColour").onchange = (e) => setTrailColour(e.target.value);
+  if ($("mColour")) $("mColour").onchange = (e) => setTrailColour(e.target.value);
   if (!$("menu").open) $("menu").showModal();
+}
+async function undoLast() {
+  const last = [...S.walks].reverse().find((w) => w.source !== "seed" && !w.deleted);
+  if (!last || !confirm(`Remove the walk saved ${new Date(last.date).toLocaleString()}?`)) return;
+  S.walks = Store.mergeWalks(S.walks, [{ ...last, deleted: true, savedAt: new Date().toISOString() }]);
+  await saveWalks();
+  render();
 }
 
 // ---------- start ----------
@@ -1340,7 +1341,7 @@ async function main() {
   window.addEventListener("resize", fillScreen);
   map = new MapView($("map"), onMapTap);
   map.onPaint = onPaint;
-  $("menuBtn").onclick = openMenu;
+  $("menuBtn").onclick = () => openMenu();
   $("upBtn").onclick = toggleUp;
   map.onTurn = (deg) => { $("upNeedle").style.transform = `rotate(${-deg}deg)`; };   // the needle keeps pointing north
   $("legend").onclick = () => { S.meta.keyFolded = !S.meta.keyFolded; saveMeta(); $("legend").classList.toggle("folded", S.meta.keyFolded); };
