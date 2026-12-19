@@ -8,7 +8,7 @@
   const NEAR_HOME_M = 120;      // streets this close to home may repeat without penalty and score nothing
   const PACE_MPS = 1.39;        // about 5 km/h
   const OLD_PENALTY = 1;        // score lost per metre of street walked before (away from home), most when walked lately
-  const REPEAT_PENALTY = 0.3;   // score lost per metre the loop walks twice (away from home). Lower: more new streets, since many
+  const REPEAT_PENALTY = 1;     // score lost per metre the loop walks twice (away from home). Lower: more new streets, since many
                                 // lie behind a single way in; higher: fewer repeats, more walked streets and main roads
 
   function rng(seed) {          // mulberry32

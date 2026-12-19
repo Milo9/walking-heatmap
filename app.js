@@ -6,7 +6,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 32;   // kept equal to version.json by ship
+const BUILD = 33;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
