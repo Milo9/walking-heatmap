@@ -1,40 +1,6 @@
 // Walking Heatmap app: plan tonight's loop, walk it, save it, back it up.
 "use strict";
 
-const $ = (id) => document.getElementById(id);
-const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: [], meta: {}, plan: null, avoid: [], mode: "start", walk: null, edit: null, tourCap: 0,
-  hist: { sel: null, limit: 40 } };
-const DAY = 86400000;
-const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 41;   // kept equal to version.json by ship
-let map;
-
-// ---------- helpers ----------
-const uid = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-const km = (m) => (m / 1000).toFixed(2) + " km";
-const todayKey = () => new Date().toLocaleDateString("en-CA");
-function toLocal(lat, lon) {
-  const [lat0, lon0] = S.seed.origin;
-  return [(lon - lon0) * 111320 * Math.cos(lat0 * Math.PI / 180), (lat - lat0) * 110540];
-}
-const liveWalks = () => S.walks.filter((w) => !w.deleted);
-function unbackedCount() {
-  const since = S.meta.lastBackupAt || "";
-  return S.walks.filter((w) => w.source !== "seed" && (w.savedAt || "") > since).length;
-}
-async function saveMeta() { await Store.put("meta", S.meta); }
-async function saveWalks() { await Store.put("walks", S.walks); }
-async function savePins() { await Store.put("pins", S.pins); }
-const livePins = () => S.pins.filter((p) => !p.deleted);
-// Streets marked "can't walk here" (private, closed): kept by street key, so they survive a new map file.
-const blockedIds = () => S.blocked.filter((b) => !b.deleted).map((b) => S.g.keyIndex.get(b.id)).filter((id) => id !== undefined);
-function applyBlocked() {
-  if (!S.g) return;
-  Planner.setBlocked(S.g, blockedIds());
-  map.blocked = new Set(blockedIds());
-}
-const plannedIds = (w) => (w.planned || []).map((k) => S.g.keyIndex.get(k)).filter((id) => id !== undefined);
-const planBlocked = () => !!S.plan && S.plan.steps.some((s) => S.g.edges[s.e].off);
 // Entrances: corners where walks start and end instead of at home, kept as places (a new map file renumbers corners).
 const gateNodes = () => (S.meta.gates || []).map((p) => Planner.nodeNear(S.g, ...toLocal(p.lat, p.lon)));
 const gated = () => !S.g.gates.includes(S.g.home);
@@ -58,79 +24,6 @@ async function setGates(list) {
   render();
   await saveMeta();
 }
-async function toggleBlocked(id) {
-  const key = S.g.edges[id].key, now = new Date().toISOString();
-  const cur = S.blocked.find((b) => b.id === key);
-  S.blocked = Store.mergeWalks(S.blocked, [{ id: key, date: cur ? cur.date : now, savedAt: now, deleted: !!cur && !cur.deleted }]);
-  await Store.put("blocked", S.blocked);
-  applyBlocked();
-  return S.g.edges[id].blocked;
-}
-function pinLocal(p) { return toLocal(p.lat, p.lon); }
-function toLatLon(x, y) {
-  const [lat0, lon0] = S.seed.origin;
-  return [lat0 + y / 110540, lon0 + x / (111320 * Math.cos(lat0 * Math.PI / 180))];
-}
-async function addPin(x, y) {
-  const [lat, lon] = toLatLon(x, y);
-  const now = new Date().toISOString();
-  const pin = { id: uid("p"), date: now, savedAt: now, lat, lon };
-  S.pins = Store.mergeWalks(S.pins, [pin]);
-  const saving = savePins();
-  nameBox(pin, true);                  // before any wait: a phone opens its keyboard only straight after a tap
-  await saving;
-}
-async function changePin(id, change) { // looked up again: home sync may have merged a newer copy meanwhile
-  const pin = livePins().find((p) => p.id === id);
-  if (!pin) return;
-  S.pins = Store.mergeWalks(S.pins, [{ ...pin, ...change, savedAt: new Date().toISOString() }]);
-  showPins(); map.draw();
-  await savePins();
-}
-// A display's name: asked when it is pinned, and again on a tap on its star. The pin is already saved, so the name can be
-// skipped, and closing the box any way but Remove keeps what was typed. A box of its own: the sheet is rebuilt by render().
-function nameBox(pin, fresh) {
-  const box = $("pinBox"), input = $("pinName"), was = Store.pinName(pin), opened = Date.now();
-  let removed = false;
-  const settled = () => Date.now() - opened > 350;      // the click that follows the opening tap isn't for this box
-  $("pinTitle").textContent = fresh ? "★ Display pinned" : "★ Display";
-  input.value = was;
-  $("pinForm").onsubmit = (e) => { e.preventDefault(); if (settled()) box.close(); };
-  $("pinRemove").onclick = () => { if (settled()) { removed = true; box.close(); } };
-  box.onclick = (e) => { if (e.target === box && settled()) box.close(); };
-  box.onclose = async () => {
-    const name = Store.pinName({ name: input.value });
-    input.blur();
-    if (removed) await changePin(pin.id, { deleted: true });
-    else if (name !== was) await changePin(pin.id, { name });
-    if (S.mode === "pins") render();
-    if (removed) toast("★ Display removed"); else if (name && name !== was) toast(`★ ${name}`);
-  };
-  box.showModal();
-  if (fresh) input.focus(); else $("pinSave").focus();
-}
-function showPins() { map.pins = S.g ? livePins().map((p) => [...pinLocal(p), Store.pinName(p)]) : []; }
-function pinAt(x, y, radiusM) {
-  let best = null, bd = radiusM;
-  for (const p of livePins()) {
-    const [px, py] = pinLocal(p);
-    const d = Math.hypot(px - x, py - y);
-    if (d <= bd) { bd = d; best = p; }
-  }
-  return best;
-}
-
-// Times each street was walked, counting walks since sinceMs (all by default).
-function heatMap(sinceMs = 0) {
-  const h = new Map();
-  if (!S.g) return h;                  // a backup can be restored before the street map
-  for (const w of Planner.walksToIds(S.g, liveWalks())) {
-    if (Date.parse(w.date) < sinceMs) continue;
-    for (const id of w.edges) h.set(id, (h.get(id) || 0) + 1);
-  }
-  return h;
-}
-
 // ---------- planning ----------
 // The walk length: the usual one from the seed, until another is picked (kept as minutes, saved).
 const targetM = () => (S.meta.walkMin ? Planner.metresFor(S.meta.walkMin) : S.seed.target_m);
@@ -470,27 +363,6 @@ function render() {
   showOffer();
 }
 
-// Which walks the heatmap shows ("7", "90" or "all" days), saved; all walks until one is picked.
-const heatRange = () => S.meta.heatRange || "all";
-function heatSince() {
-  return heatRange() === "all" ? 0 : Date.now() - Number(heatRange()) * DAY;
-}
-
-// Saved walks, newest first, each with its stats ({ w, st }); w.edges are this graph's edge ids.
-function histRows() {
-  const walks = Planner.walksToIds(S.g, liveWalks());
-  const stats = new Map(Planner.walkStats(S.g, walks).map((st) => [st.id, st]));
-  return walks.map((w) => ({ w, st: stats.get(w.id) })).reverse();
-}
-function walkDate(w) {
-  const d = new Date(w.date);
-  const day = d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
-  return w.source === "seed" ? day : `${day}, ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
-}
-function fitEdges(ids) {
-  if (!ids.length) return map.fitRadius(1400, ...S.g.nodes[S.g.home]);
-  map.fitPoints(ids.flatMap((e) => { const xy = S.g.edges[e].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
-}
 function showWalk(id) {
   S.hist.sel = id;
   render();
@@ -930,256 +802,19 @@ async function saveEdit() {
   syncNow(false);
 }
 
-// ---------- files ----------
-async function backup() {
-  const now = new Date().toISOString();
-  const data = Store.exportFile(S.walks, S.pins, now, S.meta, S.blocked);
-  const file = new File([JSON.stringify(data)], `walks-backup-${todayKey()}.json`, { type: "application/json" });
-  try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Walks backup" });
-    else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
-    S.meta.lastBackupAt = now;
-    await saveMeta();
-    toast("✓ Backup shared");
-  } catch (e) {
-    if (e.name !== "AbortError") toast("✕ Backup failed: " + e.message);
-  }
-  render();
-}
-
-async function importFile(file) {
-  const text = await file.text();
-  await importText(text, await Sync.sha256(text), false);
-}
-// synced: fetched by home sync after a tap on "Get it" (no second question, and the map layer stays as it is).
-// The hash is kept so home sync knows which files this phone already has.
-// Merge a backup (a file, or the newest one from home sync): walks, pins and marked streets by id, the copy saved
-// later winning; settings only where this device has none, and only from a file (a restore): through home sync each
-// device keeps its own, so a length or a moved home tried on one never replans the other. Returns what changed.
-async function mergeExport(obj, withSettings = true) {
-  const stamp = () => JSON.stringify([S.walks, S.pins, S.blocked].map((l) => l.map((x) => [x.id, x.savedAt])));
-  const before = S.walks.length, was = stamp();
-  S.walks = Store.mergeWalks(S.walks, obj.walks);
-  S.pins = Store.mergeWalks(S.pins, obj.pins || []);
-  S.blocked = Store.mergeWalks(S.blocked, Store.cleanBlocked(obj.blocked));
-  await Store.put("blocked", S.blocked);
-  applyBlocked();
-  if (S.g && planBlocked()) { delete S.meta.plan; makePlan(false); }
-  await saveWalks();
-  await savePins();
-  const more = withSettings ? Store.missingSettings(S.meta, obj.settings) : {}, n = Object.keys(more).length;
-  Object.assign(S.meta, more);
-  if (more.home || more.gates || more.walkMin) delete S.meta.plan;      // tonight's loop had another start or length
-  await saveMeta();
-  if (n) load(); else render();
-  return { walks: S.walks.length - before, settings: n, changed: was !== stamp() || n > 0 };
-}
-async function importText(text, sha, synced) {
-  let obj;
-  try { obj = JSON.parse(text); } catch { return toast("✕ That isn't a walks file"); }
-  const kind = Store.fileKind(obj);
-  if (kind === "seed") {
-    if (!synced && S.seed && !confirm("Replace the street map with this seed file? Your saved walks are kept.")) return;
-    S.seed = obj;
-    await Store.put("seed", obj);
-    S.walks = Store.mergeWalks(S.walks.filter((w) => w.source !== "seed"), Store.seedWalks(obj));
-    await saveWalks();
-    S.meta.have = { ...S.meta.have, seed: sha };
-    await saveMeta();
-    load();
-    toast(`✓ Street map imported: ${obj.edges.length} streets, ${obj.walks.length} past walks`);
-  } else if (kind === "export") {
-    const got = await mergeExport(obj);
-    toast(`✓ Backup merged: ${got.walks} new walk(s)${got.settings ? `, ${got.settings} setting(s) restored` : ""}`);
-  } else if (kind === "imagery") {
-    if (!Imagery.check(obj)) return toast("✕ That satellite file is incomplete");
-    if (!S.seed) return toast("✕ Import the street map (seed file) first");
-    if (!Imagery.sameOrigin(obj, S.seed)) return toast("✕ These photos were made for a different street map");
-    const tiles = {};
-    for (const [k, b64] of Object.entries(obj.tiles)) tiles[k] = new Blob([Imagery.bytes(b64)], { type: "image/jpeg" });
-    S.imagery = { ...obj, tiles };
-    await Store.put("imagery", S.imagery);
-    map.setImagery(S.imagery);
-    if (!synced) S.meta.layer = "satellite";
-    S.meta.have = { ...S.meta.have, imagery: sha };
-    await saveMeta();
-    render();
-    toast(`✓ Satellite photos imported (${Object.keys(tiles).length} tiles)`);
-  } else toast("✕ Not a walks seed, backup or satellite file");
-}
-
-// ---------- home sync ----------
-// Opening the app at home (or saving a walk there) sends a backup when something changed, then looks for newer map
-// files and offers them. Away from home nothing answers, and nothing is said unless "Sync now" was tapped.
-const SYNC_GAP_MS = 60 * 1000;
-let syncing = false, lastSync = 0, offered = null, declined = "";
-const syncOn = () => !!(S.meta.sync && S.meta.sync.addr && S.meta.sync.code);
-const syncBusy = () => S.mode === "walk" || S.mode === "edit";
-async function syncNow(asked) {
-  if (!syncOn() || syncing || syncBusy() || (!asked && Date.now() - lastSync < SYNC_GAP_MS)) return;
-  syncing = true;
-  lastSync = Date.now();
-  const conf = { ...S.meta.sync };
-  let sent = false;
-  try {
-    // First what another device sent (a server that hands backups back lists the newest), then this one's own.
-    const list = await Sync.listing(conf), theirs = list.backup;
-    let merged = false;
-    if (theirs && theirs.sha256 !== conf.got && theirs.sha256 !== conf.sentSha) {
-      const f = await Sync.download(conf, "backup", theirs.sha256), obj = JSON.parse(f.text);
-      if (syncBusy()) return;          // a walk or a fix began meanwhile: sending now would hide their backup behind this one
-      if (Store.fileKind(obj) === "export") {
-        merged = (await mergeExport(obj, false)).changed;
-        if (S.meta.sync) S.meta.sync.got = theirs.sha256;
-        await saveMeta();
-      }
-    }
-    const now = new Date().toISOString(), file = Store.exportFile(S.walks, S.pins, now, S.meta, S.blocked);
-    const print = await Sync.fingerprint(file);
-    if ((file.walks.length || file.pins.length || file.blocked.length) && print !== conf.sent) {
-      const sha = await Sync.sendBackup(conf, file);
-      sent = true;
-      S.meta.lastBackupAt = now;
-      if (S.meta.sync) Object.assign(S.meta.sync, { sent: print, sentSha: sha });
-      await saveMeta();
-    }
-    if (S.meta.sync) S.meta.sync.at = new Date().toISOString();
-    await saveMeta();
-    const kinds = Sync.news(list, S.meta.have);
-    offered = kinds.length ? { list, kinds } : null;
-    if (asked) {
-      declined = "";
-      toast(`✓ Synced: ${merged ? "changes from another device merged, " : ""}${sent ? "backup sent" : "backup up to date"}${offered ? "" : ", no new map files"}`);
-    } else if (merged) toast("✓ Changes from another device merged");
-    else if (sent) toast("✓ Backup sent home");
-    showOffer();
-  } catch (e) {
-    if (asked) toast(e.kind === "away" ? "✕ No answer. Are you on your home Wi-Fi?" : `✕ Sync failed: ${e.message}`);
-    else if (e.kind === "passcode") toast("✕ Home sync: the passcode is wrong");
-  } finally { syncing = false; }
-  if (sent && (S.mode === "plan" || S.mode === "saved")) render();      // the "not backed up" lines go
-}
-const offerKey = () => (offered ? offered.kinds.map((k) => offered.list[k].sha256).join() : "");
-function showOffer() {
-  const show = !!offered && !syncBusy() && S.mode !== "saved" && $("updateToast").hidden && offerKey() !== declined;
-  if (show) {
-    const mb = offered.kinds.reduce((sum, k) => sum + offered.list[k].size, 0) / 1e6;
-    $("syncText").textContent = `⇩ New at home: ${offered.kinds.map((k) => (k === "seed" ? "street map" : "satellite photos")).join(" and ")} (${mb.toFixed(1)} MB)`;
-  }
-  $("syncToast").hidden = !show;
-}
-async function getOffered() {
-  if (syncing || !offered) return;
-  syncing = true;
-  const { list, kinds } = offered, conf = { ...S.meta.sync };
-  offered = null;
-  showOffer();
-  try {
-    for (const k of kinds) {
-      toast(`… Fetching the ${k === "seed" ? "street map" : "satellite photos"}`);
-      const f = await Sync.download(conf, k, list[k].sha256);
-      if (syncBusy()) { toast("New map files wait until after this walk"); break; }
-      await importText(f.text, f.sha, true);
-    }
-  } catch (e) {
-    toast(e.kind === "away" ? "✕ The connection to home was lost. Try Sync again." : `✕ Sync failed: ${e.message}`);
-  } finally { syncing = false; }
-}
-function openSync() {
-  const s = S.meta.sync || {};
-  menuPage("Home sync", "files");
-  $("menuBody").innerHTML = `
-    <p class="small">At home, opening the app sends a backup of your walks to your own server and offers new map files. The address and
-      passcode stay on this phone.</p>
-    <p><input id="syncAddr" class="text" type="text" inputmode="url" placeholder="name.local:8786" aria-label="Server address"
-      autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></p>
-    <p><input id="syncCode" class="text" type="text" placeholder="passcode" aria-label="Passcode"
-      autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></p>
-    <div class="col"><button id="syncSave">✓ Save and sync now</button>
-      ${syncOn() ? `<button id="syncOff" class="secondary">✕ Turn off</button>` : ""}</div>
-    <p class="small">${s.at ? `Last synced ${new Date(s.at).toLocaleString()}.` : "Not synced yet."}</p>`;
-  $("syncAddr").value = s.addr || "";
-  $("syncCode").value = s.code || "";
-  $("syncSave").onclick = async () => {
-    const addr = Sync.cleanAddr($("syncAddr").value), code = $("syncCode").value.trim();
-    if (!addr || !code) return alert("Type the address and the passcode first.");
-    S.meta.sync = { ...(addr === s.addr ? s : {}), addr, code };      // another server starts without a backup
-    await saveMeta();
-    $("menu").close();
-    syncNow(true);
-  };
-  if ($("syncOff")) $("syncOff").onclick = async () => {
-    delete S.meta.sync;
-    offered = null;
-    await saveMeta();
-    $("menu").close();
-    showOffer();
-  };
-}
-
-function toast(text) {
-  const t = $("toast");
-  t.textContent = text; t.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { t.hidden = true; }, 4000);
-}
-
-// ---------- new-version toast ----------
-// Re-fetch index.html past every cache (?t= gets past the Pages CDN, no-store past the browser) and compare its
-// app.js?v= with the one this page loaded. Never shown mid-walk: it appears once the walk is saved or dropped.
-const UPDATE_EVERY_MS = 20 * 60 * 1000, UPDATE_MIN_GAP_MS = 60 * 1000;
-let lastUpdateCheck = 0, pendingUpdate = null;
-function loadedVersion() {
-  const s = document.querySelector('script[src*="app.js"]');
-  const m = s && s.getAttribute("src").match(/app\.js\?v=(\d+)/);
-  return m ? m[1] : null;
-}
-async function checkForUpdate() {
-  if (Date.now() - lastUpdateCheck < UPDATE_MIN_GAP_MS) return;
-  lastUpdateCheck = Date.now();
-  const current = loadedVersion();
-  if (!current) return;
-  try {
-    const res = await fetch("index.html?t=" + Date.now(), { cache: "no-store" });
-    if (!res.ok) return;
-    const m = (await res.text()).match(/app\.js\?v=(\d+)/);
-    if (m && m[1] !== current) { pendingUpdate = m[1]; maybeShowUpdate(); }
-  } catch { /* offline: try again next time */ }
-}
-function maybeShowUpdate() {
-  if (!pendingUpdate || S.mode === "walk" || S.mode === "edit") return;
-  let dismissed = null;
-  try { dismissed = sessionStorage.getItem("updateDismissed"); } catch {}
-  if (dismissed !== pendingUpdate) $("updateToast").hidden = false;
-}
-
-// ---------- map layers ----------
-const LAYERS = [["map", "Map"], ["satellite", "Satellite"], ["plain", "Plain"]];
-const photos = () => (S.imagery && S.seed && Imagery.sameOrigin(S.imagery, S.seed) ? S.imagery : null);
-const shownLayer = () => (S.meta.layer === "satellite" && !photos() ? "map" : S.meta.layer || "map");
+// ---------- menu ----------
 async function setLayer(l) {
   S.meta.layer = l;
   $("menu").close();                 // straight back to the map to see it
   render();
   await saveMeta();
 }
-
-// ---------- menu ----------
-const TRAIL_COLOURS = [["Blue", "#4da3ff"], ["White", "#ffffff"], ["Yellow", "#ffd84d"], ["Pink", "#ff6fb5"], ["Green", "#5fe08a"]];
-const trailColour = () => S.meta.trailColour || TRAIL_COLOURS[0][1];
 async function setTrailColour(c) {
   S.meta.trailColour = c;
   await saveMeta();
   map.trailColour = c;
   map.draw();
   openMenu("settings");              // redraw the page so the tick moves
-}
-// The title line; back: the page ‹ Back leads to ("" = the first one), or null on the first page.
-function menuPage(title, back) {
-  $("menuTitle").textContent = title;
-  $("menuBack").hidden = back === null;
-  $("menuBack").onclick = () => openMenu(back);
-  $("menu").scrollTop = 0;
 }
 // The first page has what a walk needs; "settings" and "files" hold the rest.
 function openMenu(page = "") {
@@ -1271,91 +906,6 @@ function load() {
   }
 }
 
-// ?demo: an invented street grid with a few past walks, kept in memory only (nothing is saved).
-function demoSeed() {
-  const n = 15, block = 110, nodes = [], edges = [], keys = [], names = [""];
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) nodes.push([(c - 7) * block + (r % 2) * 12, (r - 7) * block]);
-  const id = (r, c) => r * n + c;
-  const add = (a, b, cls, name) => {
-    if (!names.includes(name)) names.push(name);
-    edges.push([a, b, block, cls, cls === "side" ? 8 : 2, names.indexOf(name), [...nodes[a], ...nodes[b]]]);
-    keys.push(`${a}-${b}`);
-  };
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
-    if (c + 1 < n) add(id(r, c), id(r, c + 1), r === 3 ? "main" : "side", r === 3 ? "Long Road" : `Street ${r + 1}`);
-    if (r + 1 < n) add(id(r, c), id(r + 1, c), c === 11 ? "path" : "side", c === 11 ? "" : `Avenue ${c + 1}`);
-  }
-  const loop = [];
-  for (let c = 7; c < 10; c++) loop.push(keys.indexOf(`${id(7, c)}-${id(7, c + 1)}`), keys.indexOf(`${id(9, c)}-${id(9, c + 1)}`));
-  for (let r = 7; r < 9; r++) loop.push(keys.indexOf(`${id(r, 7)}-${id(r + 1, 7)}`), keys.indexOf(`${id(r, 10)}-${id(r + 1, 10)}`));
-  const walks = Array.from({ length: 12 }, (_, i) => ({ d: `2026-11-${String(i + 1).padStart(2, "0")}`, e: loop }));
-  return { v: 1, kind: "walks-seed", origin: [0.05, 0.05], radius_m: 900, target_m: 2400, home: id(7, 7),
-    nodes, names, edges, keys, walks, base: demoBase(block) };
-}
-
-// Invented background for the demo grid: houses round each block, a park with a pond, a wood, a school,
-// a stream and a railway. Same packed form as a real seed (decimetre ints, first point then deltas).
-function demoBase(block) {
-  const enc = (pts) => pts.flatMap(([x, y], i) => i ? [Math.round((x - pts[i - 1][0]) * 10), Math.round((y - pts[i - 1][1]) * 10)]
-    : [Math.round(x * 10), Math.round(y * 10)]);
-  const rect = (x0, y0, x1, y1) => enc([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
-  const X = (c) => (c - 7) * block, Y = (r) => (r - 7) * block;
-  const special = { "9,3": 4, "9,4": 4, "10,3": 4, "10,4": 4, "5,9": 1, "11,1": 6, "11,2": 6, "12,1": 6, "12,2": 6 };
-  const buildings = [], areas = [];
-  for (let r = 0; r < 14; r++) for (let c = 0; c < 14; c++) {
-    const x0 = X(c) + 22, x1 = X(c + 1) - 8, y0 = Y(r) + 9, y1 = Y(r + 1) - 9;
-    if (special[`${r},${c}`] !== undefined) continue;
-    for (let k = 0; k < 4; k++) {
-      const hx = x0 + 4 + k * 20 + (k % 2) * 2;
-      buildings.push(rect(hx, y0, hx + 13, y0 + 11 + (k % 3)), rect(hx, y1 - 12 - (k % 2), hx + 13, y1));
-    }
-  }
-  areas.push([1, rect(X(9) + 10, Y(5) + 10, X(10) - 10, Y(6) - 10)]);                       // school
-  areas.push([4, rect(X(3) + 6, Y(9) + 6, X(5) + 6, Y(11) - 6)]);                           // park
-  areas.push([6, enc([[X(1) + 6, Y(11) + 6], [X(3) - 6, Y(11) + 6], [X(3) - 6, Y(13) - 6], [X(2), Y(13) - 30], [X(1) + 6, Y(13) - 6]])]);
-  areas.push([7, enc([[X(3) + 20, Y(10) - 25], [X(3) + 60, Y(10) - 38], [X(3) + 85, Y(10) - 5], [X(3) + 55, Y(10) + 28], [X(3) + 22, Y(10) + 12]])]);
-  const lines = [[0, enc([[X(0) - 50, Y(12) + 40], [X(1), Y(11) - 30], [X(3) - 40, Y(10)], [X(3) + 22, Y(10) - 5]])],
-    [2, enc([[X(0) - 60, Y(14) + 30], [X(14) + 60, Y(14) + 30]])]];
-  return { areas, area_kinds: ["commercial", "school", "parking", "cemetery", "green", "sport", "wood", "water"],
-    lines, line_kinds: ["stream", "river", "rail"], buildings };
-}
-
-// ?demo photos: invented, drawn from the demo grid itself (grass, trees, roads, roofs, a pond).
-async function demoImagery(seed) {
-  const size = 1024, half = 900, mpp = (2 * half) / size;
-  const c = document.createElement("canvas"); c.width = c.height = size;
-  const x = c.getContext("2d");
-  const ring = (xy) => { x.beginPath(); for (let i = 0; i < xy.length; i += 2) x.lineTo((xy[i] + half) / mpp, (half - xy[i + 1]) / mpp); x.closePath(); };
-  x.fillStyle = "#56603f"; x.fillRect(0, 0, size, size);
-  let r = 7; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647;
-  for (let i = 0; i < 2500; i++) {
-    x.fillStyle = rnd() < 0.5 ? "rgba(34, 52, 28, 0.55)" : "rgba(120, 126, 88, 0.35)";
-    x.beginPath(); x.arc(rnd() * size, rnd() * size, 1.5 + rnd() * 6, 0, 7); x.fill();
-  }
-  const b = Basemap.decode(seed.base);
-  x.fillStyle = "#2f4a55";
-  for (const a of b.areas) if (a.kind === "water") for (const rg of a.rings) { ring(rg); x.fill(); }
-  x.strokeStyle = "#8b8a84"; x.lineWidth = 9 / mpp; x.lineCap = "round";
-  for (const e of seed.edges) {
-    const xy = e[6]; x.beginPath();
-    for (let i = 0; i < xy.length; i += 2) x.lineTo((xy[i] + half) / mpp, (half - xy[i + 1]) / mpp);
-    x.stroke();
-  }
-  x.fillStyle = "#9d8f80";
-  for (const rg of b.buildings) { ring(rg.xy); x.fill(); }
-  const blob = (cv) => new Promise((res) => cv.toBlob(res, "image/jpeg", 0.8));
-  const cut = (sx, sy, sw, out) => {
-    const t = document.createElement("canvas"); t.width = t.height = 512;
-    t.getContext("2d").drawImage(c, sx, sy, sw, sw, 0, 0, 512, 512);
-    return blob(t).then((bl) => { tiles[out] = bl; });
-  };
-  const tiles = {};
-  await Promise.all([cut(0, 0, 512, "0/0/0"), cut(512, 0, 512, "0/1/0"), cut(0, 512, 512, "0/0/1"), cut(512, 512, 512, "0/1/1"),
-    cut(0, 0, 1024, "1/0/0")]);
-  return { v: 1, kind: "walks-imagery", origin: seed.origin, x0: -half, y1: half, tile: 512, credit: "Demo: invented photos",
-    levels: [{ w: 1024, h: 1024, mx: mpp, my: mpp }, { w: 512, h: 512, mx: 2 * mpp, my: 2 * mpp }], tiles };
-}
-
 // Some iPhone versions report an installed full-screen app as shorter than the screen by the height of the clock
 // strip, which leaves an unused band at the bottom. When exactly that gap is seen, use the screen's own height.
 function fillScreen() {
@@ -1375,49 +925,9 @@ async function main() {
   $("upBtn").onclick = toggleUp;
   map.onTurn = (deg) => { $("upNeedle").style.transform = `rotate(${-deg}deg)`; };   // the needle keeps pointing north
   $("legend").onclick = () => { S.meta.keyFolded = !S.meta.keyFolded; saveMeta(); $("legend").classList.toggle("folded", S.meta.keyFolded); };
-  $("menuClose").onclick = () => $("menu").close();
-  $("menu").addEventListener("click", (e) => { if (e.target === $("menu")) $("menu").close(); });   // a tap outside closes
-  $("fileIn").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importFile(f); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.mode === "walk") keepAwake(); });
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
-      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
-    }).catch(() => {});
-  }
-  $("updateNow").onclick = () => location.reload();
-  $("updateLater").onclick = () => {
-    try { sessionStorage.setItem("updateDismissed", pendingUpdate); } catch {}
-    $("updateToast").hidden = true;
-    showOffer();
-  };
-  $("syncGet").onclick = getOffered;
-  $("syncLater").onclick = () => { declined = offerKey(); showOffer(); };
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncNow(false); });
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForUpdate(); });
-  setInterval(() => { if (document.visibilityState === "visible") checkForUpdate(); }, UPDATE_EVERY_MS);
-  checkForUpdate();
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  if (new URLSearchParams(location.search).has("demo")) {
-    S.seed = demoSeed();
-    S.walks = Store.seedWalks(S.seed);
-    S.meta = {};
-    S.imagery = await demoImagery(S.seed);
-    S.pins = [114, 143].map((n, i) => {      // two invented displays near the demo home
-      const [lat, lon] = toLatLon(...S.seed.nodes[n]);
-      return { id: `demo-${i}`, date: "", savedAt: "", lat, lon, name: i ? "Big snowman" : "" };
-    });
-    const put = Store.put;
-    Store.put = async () => {};        // demo: never save
-    void put;
-    $("demoTag").hidden = false;
-  } else {
-    S.seed = (await Store.get("seed")) || null;
-    S.walks = (await Store.get("walks")) || [];
-    S.pins = (await Store.get("pins")) || [];
-    S.blocked = (await Store.get("blocked")) || [];
-    S.meta = (await Store.get("meta")) || {};
-    S.imagery = (await Store.get("imagery")) || null;
-  }
+  wirePage();
+  await loadSaved();
   load();
   syncNow(false);
 }
