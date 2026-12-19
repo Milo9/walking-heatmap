@@ -7,6 +7,7 @@
   const CLASS_VALUE = { side: 1.0, service: 0.4, path: 0.5, main: 0.25 };
   const NEAR_HOME_M = 120;      // streets this close to home may repeat without penalty and score nothing
   const PACE_MPS = 1.39;        // about 5 km/h
+  const OLD_PENALTY = 1;        // score lost per metre of street walked before (away from home), most when walked lately
 
   function rng(seed) {          // mulberry32
     let a = seed >>> 0;
@@ -133,7 +134,7 @@
 
   function scoreRoute(g, steps, fresh) {
     const seen = new Set();
-    let score = 0, length = 0, newM = 0, houses = 0, newStreets = 0, repeatM = 0;
+    let score = 0, length = 0, newM = 0, houses = 0, newStreets = 0, repeatM = 0, oldM = 0;
     for (const s of steps) {
       const e = g.edges[s.e];
       length += e.m;
@@ -141,10 +142,12 @@
       seen.add(e.id);
       const f = fresh(e.id);
       score += edgeValue(e, f);
-      if (f === 1 && !e.nearHome) { newM += e.m; houses += e.houses; newStreets += 1; }
+      if (e.nearHome) continue;
+      if (f === 1) { newM += e.m; houses += e.houses; newStreets += 1; }
+      else { oldM += e.m; score -= e.m * (1 - f) * OLD_PENALTY; }   // a loop of new streets beats one with more houses on old ones
     }
     score -= repeatM / 100;   // discourage there-and-back stretches
-    return { score, length, newM, houses, newStreets, repeatM, edgeSet: seen };
+    return { score, length, newM, houses, newStreets, repeatM, oldM, edgeSet: seen };
   }
 
   // Dead legs: places where the route walks a street and turns straight back along it (away from home).
@@ -241,7 +244,7 @@
   function finish(g, c) {
     return {
       steps: c.steps, length: c.length, score: c.score, newM: c.newM, houses: c.houses,
-      newStreets: c.newStreets, repeatM: c.repeatM, edgeSet: c.edgeSet,
+      newStreets: c.newStreets, repeatM: c.repeatM, oldM: c.oldM, edgeSet: c.edgeSet,
       minutes: Math.round(c.length / PACE_MPS / 60), turns: turns(g, c.steps),
     };
   }
