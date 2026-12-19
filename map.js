@@ -48,6 +48,8 @@
       this.onTap = onTap;
       this.g = null;
       this.heat = new Map();
+      this.heatAlpha = 1;             // below 1: faded, under walks being compared
+      this.overlays = [];             // walks being compared: [{ edges: [ids], colour, dash, letter }], side by side on a shared street
       this.plan = null;
       this.done = null;               // while walking: { step, m: metres into it } of the walker on the plan
       this.track = [];
@@ -194,6 +196,59 @@
       }
     }
 
+    // Walks being compared: one lane each, next to one another where they share a street. Each has its own dash pattern
+    // and letter besides its colour.
+    _lanes() {
+      const by = new Map();
+      this.overlays.forEach((o, i) => { for (const id of new Set(o.edges)) { if (!by.has(id)) by.set(id, []); by.get(id).push(i); } });
+      return by;
+    }
+    // A street's line on screen, moved `off` px to one side: the same side whichever way the street was drawn.
+    _lane(xy, off) {
+      const p = [], n = xy.length, dx = xy[n - 2] - xy[0], dy = xy[n - 1] - xy[1];
+      for (let i = 0; i < n; i += 2) p.push(this.toScreen(xy[i], xy[i + 1]));
+      const side = (Math.abs(dx) >= Math.abs(dy) ? dx < 0 : dy < 0) ? -off : off;
+      return p.map(([x, y], i) => {
+        const a = p[Math.max(0, i - 1)], b = p[Math.min(p.length - 1, i + 1)], len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        return [x - (b[1] - a[1]) / len * side, y + (b[0] - a[0]) / len * side];
+      });
+    }
+    _drawOverlays(zoom, vis) {
+      const ctx = this.ctx, w = Math.max(3, 4 * zoom), by = this._lanes();
+      const stroke = (pts) => { ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); };
+      ctx.strokeStyle = "#101318";
+      for (const [id, who] of by) if (vis(this.g.edges[id].box)) { ctx.lineWidth = who.length * w + 4; stroke(this._lane(this.g.edges[id].xy, 0)); }
+      ctx.lineCap = "butt";
+      for (const [id, who] of by) {
+        if (!vis(this.g.edges[id].box)) continue;
+        who.forEach((i, k) => {
+          const o = this.overlays[i];
+          ctx.strokeStyle = o.colour; ctx.lineWidth = w - 0.8; ctx.setLineDash(o.dash.map((d) => d * w / 3));
+          stroke(this._lane(this.g.edges[id].xy, (k - (who.length - 1) / 2) * w));
+        });
+      }
+      ctx.setLineDash([]); ctx.lineCap = "round";
+    }
+    // Up to three letters along each walk, on its own lane, clear of one another, home and the stars.
+    _overlayTags(zoom) {
+      if (!this.overlays.length) return [];
+      const out = [], by = this._lanes(), w = Math.max(3, 4 * zoom), W = this.c.clientWidth, H = this.c.clientHeight;
+      const taken = [...this.pins.map((p) => this.toScreen(p[0], p[1])), this.toScreen(...this.g.nodes[this.g.home])];
+      this.overlays.forEach((o, i) => {
+        const n = o.edges.length;
+        for (let part = 0; part < 3; part++) for (let j = 0; j < Math.ceil(n / 3); j++) {
+          const id = o.edges[Math.floor(part * n / 3) + j];
+          if (id === undefined) break;
+          const who = by.get(id), pts = this._lane(this.g.edges[id].xy, (who.indexOf(i) - (who.length - 1) / 2) * w);
+          const k = Math.floor((pts.length - 1) / 2), q = pts[Math.min(k + 1, pts.length - 1)], x = (pts[k][0] + q[0]) / 2, y = (pts[k][1] + q[1]) / 2;
+          if (x < 12 || y < 12 || x > W - 12 || y > H - 12 || taken.some((t) => Math.hypot(t[0] - x, t[1] - y) < 25)) continue;
+          taken.push([x, y]); out.push({ x, y, w: 11, text: o.letter });
+          break;
+        }
+      });
+      return out;
+    }
+
     // Streets that can't be walked: a dark band with light crosses along it (a shape, not a colour).
     _drawBlocked(zoom, vis) {
       const ctx = this.ctx, gap = 16 * zoom, r = 3.2 * zoom;
@@ -249,10 +304,11 @@
       const max = Math.max(1, ...this.heat.values());
       for (const [id, n] of this.heat) {  // walked: brighter and thicker the more often
         const t = Math.log(1 + n) / Math.log(1 + max);
-        ctx.strokeStyle = `rgba(255, 196, 110, ${0.6 + 0.4 * t})`;
+        ctx.strokeStyle = `rgba(255, 196, 110, ${(0.6 + 0.4 * t) * this.heatAlpha})`;
         ctx.lineWidth = (3 + 4 * t) * zoom;
         this._path(g.edges[id].xy); ctx.stroke();
       }
+      if (this.overlays.length) this._drawOverlays(zoom, vis);
       for (const id of this.highlight) {   // streets toggled on the summary map
         ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 6 * zoom;
         this._path(g.edges[id].xy); ctx.stroke();
@@ -296,6 +352,7 @@
       ctx.beginPath(); ctx.arc(hx, hy, 9, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
       for (const m of marks.gates) this._square(m);
       for (const m of this._pinLabels(marks)) this._name(m);
+      for (const m of this._overlayTags(zoom)) this._pill(m);
       if (this.pos) {                      // you: solid dot with rings, plus accuracy circle
         const [px, py] = this.toScreen(this.pos.x, this.pos.y);
         ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 1.5;

@@ -272,7 +272,7 @@ function render() {
       <h2>${e.walk ? `Fix ${walkDate(e.walk)}` : "Check the route"}: ${km(m)}</h2>
       ${gpsNote(e.gps)}
       <p class="small">${e.tool === "block" ? "Tap a street that can't be walked (private, closed). It gets crosses and is never planned again; tap again to undo."
-        : "White = will be saved as walked. Tap a street to add or remove it."}${left && e.tool !== "block" ? ` ${left} planned street${left === 1 ? " was" : "s were"} left out (dotted): if one can't be walked at all, mark it.` : ""}<span class="wideOnly"> Shift + drag paints along several streets.</span></p>
+        : "White = will be saved as walked. Tap a street to add or remove it."}${left && e.tool !== "block" ? ` ${left} planned street${left === 1 ? " was" : "s were"} left out (dotted): if one can't be walked at all, mark it.` : ""}</p>
       <div class="row tight"><button id="toolWalked" class="${e.tool === "block" ? "secondary" : ""}">${e.tool === "block" ? "" : "✓ "}Tap = walked</button>
         <button id="toolBlock" class="${e.tool === "block" ? "" : "secondary"}">${e.tool === "block" ? "✓ " : ""}✕ Tap = can't walk here</button></div>
       <div class="row"><button id="saveWalk">${e.sim ? "✓ Done (simulated, not saved)" : "✓ Save walk"}</button>${e.sim ? "" : `<button id="discard" class="secondary">${e.walk ? "✕ Cancel" : "✕ Don't save"}</button>`}</div>`;
@@ -300,7 +300,7 @@ function render() {
   } else if (S.mode === "blocked") {
     const n = map.blocked.size;
     sheet.innerHTML = `<h2>✕ Can't walk here: ${n} street${n === 1 ? "" : "s"}</h2>
-      <p class="small">Tap a street that can't be walked (private, closed). It gets crosses and is never planned again. Tap it again to undo.<span class="wideOnly"> Shift + drag paints along several streets.</span></p>
+      <p class="small">Tap a street that can't be walked (private, closed). It gets crosses and is never planned again. Tap it again to undo.</p>
       <div class="row"><button id="blockedDone">✓ Done</button></div>`;
     $("blockedDone").onclick = () => toPlan(false);
   } else if (S.mode === "pins") {
@@ -705,31 +705,7 @@ function startEdit(edges, track, gps) {
 }
 // Fix a saved walk (which streets it walked): saved again under the same id, so the newer copy wins on every device.
 function fixWalk(id) {
-  const walk = S.walks.find((w) => w.id === id);
-  if (!walk || walk.source === "seed") return;
-  const ids = (keys) => keys.map((k) => S.g.keyIndex.get(k)).filter((i) => i !== undefined);
-  S.edit = { edges: new Set(ids(walk.edges)), track: walk.track || null, gps: null, tool: "walked", planned: new Set(plannedIds(walk)), walk };
-  S.mode = "edit";
-  render();
-}
-// Shift + drag with a mouse: every street the pointer passes gets what the first one got (added or removed, marked or cleared).
-let paint = null;
-async function onPaint(x, y, first) {
-  if (S.mode !== "edit" && S.mode !== "blocked") return;
-  if (first) paint = { on: null, seen: new Set(), busy: Promise.resolve() };
-  const id = Planner.edgesNear(S.g, x, y, 10 / map.view.scale)[0];
-  if (id === undefined || !paint || paint.seen.has(id)) return;
-  paint.seen.add(id);
-  const marking = S.mode === "blocked" || S.edit.tool === "block", e = S.g.edges[id];
-  if (paint.on === null) paint.on = marking ? !e.blocked : !S.edit.edges.has(id);
-  const on = paint.on;
-  paint.busy = paint.busy.then(async () => {             // one at a time: each mark is saved before the next
-    if (marking) {
-      if (!!e.blocked !== on) await toggleBlocked(id);
-      if (on && S.edit) S.edit.edges.delete(id);
-    } else if (!e.blocked) { if (on) S.edit.edges.add(id); else S.edit.edges.delete(id); }
-    render();
-  });
+  if (editWalk(id)) render();
 }
 async function onMapTap(x, y) {
   if (S.mode === "home") {
@@ -754,18 +730,7 @@ async function onMapTap(x, y) {
     render();
     return saved;
   }
-  if (S.mode !== "edit" && S.mode !== "blocked") return;
-  const ids = Planner.edgesNear(S.g, x, y, 18 / map.view.scale);
-  if (!ids.length) return;
-  const id = ids[0];
-  if (S.mode === "blocked" || S.edit.tool === "block") {
-    if (await toggleBlocked(id) && S.edit) S.edit.edges.delete(id);
-    render();
-    return;
-  }
-  if (S.g.edges[id].blocked) return toast("That street is marked ✕ can't walk here");
-  if (S.edit.edges.has(id)) S.edit.edges.delete(id); else S.edit.edges.add(id);
-  render();
+  if (S.mode === "edit" || S.mode === "blocked") await tapStreet(x, y);
 }
 async function saveEdit() {
   if (S.edit.sim) {                  // a simulated walk only shows the check screen; it never joins the real walks
@@ -776,11 +741,8 @@ async function saveEdit() {
   }
   const now = new Date().toISOString(), keys = (ids) => [...ids].map((id) => S.g.edges[id].key);
   if (S.edit.walk) {                 // a saved walk, fixed
-    const fixed = { ...S.edit.walk, edges: keys(S.edit.edges), savedAt: now };
-    S.walks = Store.mergeWalks(S.walks, [fixed]);
-    await saveWalks();
-    S.edit = null;
-    S.mode = "history"; S.hist.sel = fixed.id;
+    S.hist.sel = await saveFixed();
+    S.mode = "history";
     render();
     toast("✓ Walk fixed");
     lastSync = 0;
@@ -832,7 +794,7 @@ function openMenu(page = "") {
         <label class="btn secondary"><i style="background:${trailColour()}"></i>${TRAIL_COLOURS.some(([, c]) => c === trailColour()) ? "" : "✓ "}Other…
           <input type="color" id="mColour" value="${trailColour()}"></label></div>
       <p class="menuLabel">Testing</p>
-      <div class="grid">${item("mSim", "🧪 Simulate a walk", S.mode === "plan" && S.plan)}<a class="btn secondary" href="check.html">Device check</a></div>
+      <div class="grid">${item("mSim", "🧪 Simulate a walk", S.mode === "plan" && S.plan)}<a class="btn secondary" href="check.html">Device check</a><a class="btn secondary wideOnly" href="desktop.html">🖥 Big-screen page</a></div>
       <p class="small">${n} walk${n === 1 ? "" : "s"} saved in the app · build ${BUILD}</p>`;
   } else if (page === "files") {
     menuPage("Backup and files", "");
@@ -855,7 +817,7 @@ function openMenu(page = "") {
   const screen = (mode) => () => { S.mode = mode; render(); };
   on("mSettings", () => openMenu("settings"));
   on("mFiles", () => openMenu("files"));
-  on("mSync", openSync);
+  on("mSync", () => openSync());
   go("mImport", () => $("fileIn").click());
   go("mBackup", backup);
   go("mSim", () => startWalk(null, true));
@@ -879,8 +841,7 @@ function openMenu(page = "") {
 async function undoLast() {
   const last = [...S.walks].reverse().find((w) => w.source !== "seed" && !w.deleted);
   if (!last || !confirm(`Remove the walk saved ${new Date(last.date).toLocaleString()}?`)) return;
-  S.walks = Store.mergeWalks(S.walks, [{ ...last, deleted: true, savedAt: new Date().toISOString() }]);
-  await saveWalks();
+  await removeWalk(last);
   render();
 }
 
@@ -888,7 +849,7 @@ async function undoLast() {
 function load() {
   if (!S.seed) { S.mode = "start"; render(); return; }
   S.g = Planner.buildGraph(S.seed);
-  if (S.meta.home) Planner.setHome(S.g, Planner.nodeNear(S.g, ...toLocal(S.meta.home.lat, S.meta.home.lon)));
+  placeHome();
   Planner.setGates(S.g, gateNodes());
   map.setGraph(S.g, S.seed.base);
   applyBlocked();
@@ -920,7 +881,6 @@ async function main() {
   fillScreen();
   window.addEventListener("resize", fillScreen);
   map = new MapView($("map"), onMapTap);
-  map.onPaint = onPaint;
   $("menuBtn").onclick = () => openMenu();
   $("upBtn").onclick = toggleUp;
   map.onTurn = (deg) => { $("upNeedle").style.transform = `rotate(${-deg}deg)`; };   // the needle keeps pointing north

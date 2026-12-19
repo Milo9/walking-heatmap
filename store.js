@@ -2,7 +2,10 @@
 (function (root) {
   "use strict";
 
-  const DB = "walks", STORE = "kv";
+  const STORE = "kv";
+  let DB = "walks";
+  // Another page of the app on the same device keeps its own data: two open pages would save over each other.
+  const use = (name) => { DB = name; };
 
   function open() {
     return new Promise((res, rej) => {
@@ -83,7 +86,7 @@
     return null;
   }
 
-  const api = { get, put, mergeWalks, seedWalks, exportFile, cleanBlocked, pinName, pickSettings, missingSettings, fileKind };
+  const api = { use, get, put, mergeWalks, seedWalks, exportFile, cleanBlocked, pinName, pickSettings, missingSettings, fileKind };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Store = api;
 })(this);

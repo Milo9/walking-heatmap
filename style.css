@@ -110,15 +110,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 #syncToast { top: max(6.4rem, calc(env(safe-area-inset-top) + 6rem)); }   /* below a short message */
 .lg-x { display: inline-block; margin-right: 6px; padding: 0 3px; border-radius: 3px; background: #101318; color: #fff; font-size: 10px; letter-spacing: 2px; }
 .lg-skip { border-top: 3px dotted #fff; }
-/* Wide screens (a computer): the sheet becomes a side panel and the map takes the rest. */
 @media (min-width: 900px) {
-  body.app { flex-direction: row-reverse; }
-  #sheet { flex: none; width: 23rem; box-sizing: border-box; border-radius: 0; padding: 1rem; overflow: auto; }
-  #sheet .fold { cursor: default; }
-  #sheet .fold::after { content: none; }
-  .row.tight { flex-wrap: wrap; }
-  .hist { max-height: 68vh; }
-  .turns { max-height: 50vh; }
-  .wideOnly { display: inline; }
-  #toast, .notice { left: auto; width: 24rem; }
+  .btn.wideOnly { display: inline-block; }
+  #sheet, #toast, .notice { box-sizing: border-box; width: min(100%, 40rem); margin-inline: auto; }
 }

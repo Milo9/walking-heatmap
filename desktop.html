@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#181c24">
+  <title>Walking Heatmap: big screen</title>
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css?v=43">
+  <link rel="stylesheet" href="desktop.css?v=43">
+</head>
+<body class="desk">
+  <aside id="panel">
+    <header>
+      <h1>Walks<span id="demoTag" hidden> · demo</span></h1>
+      <p id="syncLine" class="small"></p>
+      <div class="bar"><button id="syncBtn" class="secondary">⇄ Home sync</button><button id="importBtn" class="secondary">⇩ Import</button>
+        <button id="backupBtn" class="secondary">⇪ Backup</button><a class="btn secondary" href="./">Phone page</a></div>
+    </header>
+    <nav id="tabs"></nav>
+    <section id="side"></section>
+  </aside>
+  <main id="mapWrap">
+    <canvas id="map"></canvas>
+    <div id="credit" hidden></div>
+    <div id="tools">
+      <span id="layers" class="group"></span>
+      <span class="group"><button id="zoomIn" class="secondary" aria-label="Zoom in">＋</button><button id="zoomOut" class="secondary" aria-label="Zoom out">－</button>
+        <button id="fit" class="secondary">Fit</button></span>
+    </div>
+    <div id="key" hidden><span><i class="lg lg-heat"></i>walked (brighter = more)</span><span><i class="lg lg-new"></i>not yet</span>
+      <span id="keySkipped" hidden><i class="lg lg-skip"></i>planned, not walked</span><span><b class="lg-x">✕✕</b>can't walk</span><span>★ display</span></div>
+  </main>
+  <div id="toast" role="status" hidden></div>
+  <div id="updateToast" class="notice" hidden><span>✨ A new version is ready</span>
+    <button id="updateNow">Update now</button><button id="updateLater" class="secondary">Later</button></div>
+  <div id="syncToast" class="notice" hidden><span id="syncText"></span>
+    <button id="syncGet">Get it</button><button id="syncLater" class="secondary">Later</button></div>
+  <dialog id="menu">
+    <div class="menuHead"><button id="menuBack" class="secondary" hidden>‹ Back</button><b id="menuTitle">Menu</b><button id="menuClose" class="secondary" aria-label="Close">✕ Close</button></div>
+    <div id="menuBody"></div>
+  </dialog>
+  <dialog id="pinBox" aria-labelledby="pinTitle">
+    <form id="pinForm">
+      <h2 id="pinTitle">★ Display</h2>
+      <input id="pinName" class="text" type="text" maxlength="40" placeholder="Name (optional)" aria-label="Name of this display" autocomplete="off">
+      <div class="row"><button id="pinSave" type="submit">✓ Done</button><button id="pinRemove" type="button" class="secondary">✕ Remove pin</button></div>
+    </form>
+  </dialog>
+  <input type="file" id="fileIn" hidden>
+  <script src="planner.js?v=43"></script>
+  <script src="store.js?v=43"></script>
+  <script src="basemap.js?v=43"></script>
+  <script src="imagery.js?v=43"></script>
+  <script src="map.js?v=43"></script>
+  <script src="sync.js?v=43"></script>
+  <script src="demo.js?v=43"></script>
+  <script src="shared.js?v=43"></script>
+  <script src="desktop.js?v=43"></script>
+</body>
+</html>

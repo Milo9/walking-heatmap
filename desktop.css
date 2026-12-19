@@ -1,0 +1,42 @@
+/* The big-screen page: a panel on the left, the map on the rest. Loaded after style.css. */
+body.desk { padding: 0; height: 100vh; display: flex; overflow: hidden; font-size: 15px; }
+.desk button, .desk .btn { margin: 0; padding: .4rem .7rem; border-radius: 8px; font-size: .9rem; cursor: pointer; }
+.desk button.secondary, .desk .btn.secondary { border-width: 1px; border-color: rgba(238, 238, 238, .5); }
+.desk button:hover:not(:disabled), .desk .btn:hover { outline: 2px solid rgba(255, 255, 255, .45); }
+.desk :focus-visible { outline: 3px solid #fff; outline-offset: 1px; }
+#panel { width: 26rem; flex: none; display: flex; flex-direction: column; background: #232836; min-height: 0; }
+#panel header { padding: .8rem 1rem .6rem; }
+#panel h1 { margin: 0; font-size: 1.2rem; }
+#panel h2 { margin: 0 0 .3rem; }
+#panel p { margin: .3rem 0; }
+.desk .bar button, .desk .bar .btn { padding: .4rem .55rem; font-size: .84rem; }
+.bar { display: flex; flex-wrap: wrap; gap: .35rem; margin: .4rem 0; align-items: center; }
+#tabs { display: flex; padding: 0 1rem; gap: .25rem; border-bottom: 1px solid rgba(238, 238, 238, .3); }
+#tabs[hidden] { display: none; }
+#tabs button { background: none; color: #eee; border-radius: 8px 8px 0 0; border: 1px solid transparent; border-bottom: 0; opacity: .75; }
+#tabs button[aria-pressed=true] { opacity: 1; border-color: rgba(238, 238, 238, .5); background: #181c24; }
+#side { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: .8rem 1rem; overflow: auto; }
+#side label { white-space: nowrap; }
+#side input[type=date], #side select { font: inherit; background: #111; color: #eee; border: 1px solid #8b93a5; border-radius: 8px; padding: .25rem .4rem; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; margin: .5rem 0; }
+.stats div { background: #181c24; border-radius: 8px; padding: .35rem .55rem; font-size: .78rem; }
+.stats b { display: block; font-size: 1.1rem; }
+.list { list-style: none; margin: .4rem 0 0; padding: 0; flex: 1 1 12rem; min-height: 12rem; overflow: auto; }
+.list li { display: flex; align-items: center; gap: .4rem; border-bottom: 1px solid rgba(238, 238, 238, .1); padding: .1rem 0; }
+.list li.on { background: #181c24; }
+.list input { width: 1.1rem; height: 1.1rem; flex: none; accent-color: #eee; }
+.desk .list button { background: none; color: #eee; font-weight: 400; flex: 1; min-width: 0; text-align: left; display: flex; gap: .5rem; justify-content: space-between; padding: .4rem .3rem; }
+.desk .list button.small-btn { flex: none; }
+.list button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.look { flex: none; width: 4.3rem; display: flex; align-items: center; gap: .3rem; font-weight: 700; }
+.card2 { background: #181c24; border-radius: 10px; padding: .6rem .8rem; margin: .4rem 0; }
+.desk #mapWrap { flex: 1; min-width: 0; }
+#map { cursor: grab; }
+#map.pick { cursor: crosshair; }
+#tools { position: absolute; top: .7rem; right: .7rem; display: flex; gap: .6rem; }
+#tools .group { display: flex; gap: .2rem; background: rgba(24, 28, 36, .88); padding: .25rem; border-radius: 10px; }
+#key { position: absolute; left: .7rem; bottom: .7rem; display: flex; flex-wrap: wrap; gap: .2rem 1rem; background: rgba(24, 28, 36, .88); padding: .35rem .7rem; border-radius: 8px; font-size: .8rem; }
+#key[hidden], #tools[hidden] { display: none; }
+.desk #credit { top: auto; bottom: 2.8rem; left: .8rem; }
+.desk #toast, .desk .notice { left: auto; right: 1rem; top: 4rem; margin: 0; width: 24rem; }
+.desk #syncToast { top: 7.5rem; }

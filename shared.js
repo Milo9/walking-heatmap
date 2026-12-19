@@ -8,7 +8,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 42;   // kept equal to version.json by ship
+const BUILD = 43;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -82,7 +82,7 @@ function nameBox(pin, fresh) {
     input.blur();
     if (removed) await changePin(pin.id, { deleted: true });
     else if (name !== was) await changePin(pin.id, { name });
-    if (S.mode === "pins") render();
+    if (S.mode === "pins" || S.viewer) render();
     if (removed) toast("★ Display removed"); else if (name && name !== was) toast(`★ ${name}`);
   };
   box.showModal();
@@ -97,6 +97,58 @@ function pinAt(x, y, radiusM) {
     if (d <= bd) { bd = d; best = p; }
   }
   return best;
+}
+
+// ---------- fixing a saved walk, marking streets ----------
+// Puts a saved walk on the edit screen (S.edit); imported ones can't be changed.
+function editWalk(id) {
+  const walk = S.walks.find((w) => w.id === id);
+  if (!walk || walk.source === "seed") return false;
+  const ids = (keys) => keys.map((k) => S.g.keyIndex.get(k)).filter((i) => i !== undefined);
+  S.edit = { edges: new Set(ids(walk.edges)), track: walk.track || null, gps: null, tool: "walked", planned: new Set(plannedIds(walk)), walk };
+  S.mode = "edit";
+  return true;
+}
+// Saves it under the same id, so the newer copy wins on every device. Returns the id.
+async function saveFixed() {
+  const fixed = { ...S.edit.walk, edges: [...S.edit.edges].map((id) => S.g.edges[id].key), savedAt: new Date().toISOString() };
+  S.edit = null;
+  S.walks = Store.mergeWalks(S.walks, [fixed]);
+  await saveWalks();
+  return fixed.id;
+}
+async function removeWalk(walk) {
+  S.walks = Store.mergeWalks(S.walks, [{ ...walk, deleted: true, savedAt: new Date().toISOString() }]);
+  await saveWalks();
+}
+async function tapStreet(x, y) {       // on the edit and can't-walk screens
+  const id = Planner.edgesNear(S.g, x, y, 18 / map.view.scale)[0];
+  if (id === undefined) return;
+  if (S.mode === "blocked" || S.edit.tool === "block") {
+    if (await toggleBlocked(id) && S.edit) S.edit.edges.delete(id);
+  } else if (S.g.edges[id].blocked) return toast("That street is marked ✕ can't walk here");
+  else if (S.edit.edges.has(id)) S.edit.edges.delete(id); else S.edit.edges.add(id);
+  render();
+}
+
+// Shift + drag with a mouse: every street the pointer passes gets what the first one got (added or removed, marked or cleared).
+let paint = null;
+async function onPaint(x, y, first) {
+  if (S.mode !== "edit" && S.mode !== "blocked") return;
+  if (first) paint = { on: null, seen: new Set(), busy: Promise.resolve() };
+  const id = Planner.edgesNear(S.g, x, y, 10 / map.view.scale)[0];
+  if (id === undefined || !paint || paint.seen.has(id)) return;
+  paint.seen.add(id);
+  const marking = S.mode === "blocked" || S.edit.tool === "block", e = S.g.edges[id];
+  if (paint.on === null) paint.on = marking ? !e.blocked : !S.edit.edges.has(id);
+  const on = paint.on;
+  paint.busy = paint.busy.then(async () => {             // one at a time: each mark is saved before the next
+    if (marking) {
+      if (!!e.blocked !== on) await toggleBlocked(id);
+      if (on && S.edit) S.edit.edges.delete(id);
+    } else if (!e.blocked) { if (on) S.edit.edges.add(id); else S.edit.edges.delete(id); }
+    render();
+  });
 }
 
 // Times each street was walked, counting walks since sinceMs (all by default).
@@ -133,9 +185,14 @@ function fitEdges(ids) {
 }
 
 // ---------- files ----------
+const settingsMeta = () => (S.viewer ? S.meta.phone || {} : S.meta);
+function placeHome() {
+  const home = settingsMeta().home;
+  if (home) Planner.setHome(S.g, Planner.nodeNear(S.g, ...toLocal(home.lat, home.lon)));
+}
 async function backup() {
   const now = new Date().toISOString();
-  const data = Store.exportFile(S.walks, S.pins, now, S.meta, S.blocked);
+  const data = Store.exportFile(S.walks, S.pins, now, settingsMeta(), S.blocked);
   const file = new File([JSON.stringify(data)], `walks-backup-${todayKey()}.json`, { type: "application/json" });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Walks backup" });
@@ -161,6 +218,7 @@ async function importFile(file) {
 async function mergeExport(obj, withSettings = true) {
   const stamp = () => JSON.stringify([S.walks, S.pins, S.blocked].map((l) => l.map((x) => [x.id, x.savedAt])));
   const before = S.walks.length, was = stamp();
+  S.merges = (S.merges || 0) + 1;
   S.walks = Store.mergeWalks(S.walks, obj.walks);
   S.pins = Store.mergeWalks(S.pins, obj.pins || []);
   S.blocked = Store.mergeWalks(S.blocked, Store.cleanBlocked(obj.blocked));
@@ -169,8 +227,12 @@ async function mergeExport(obj, withSettings = true) {
   if (S.g && planBlocked()) { delete S.meta.plan; makePlan(false); }
   await saveWalks();
   await savePins();
-  const more = withSettings ? Store.missingSettings(S.meta, obj.settings) : {}, n = Object.keys(more).length;
+  const more = withSettings && !S.viewer ? Store.missingSettings(S.meta, obj.settings) : {}, n = Object.keys(more).length;
   Object.assign(S.meta, more);
+  // A page that only looks (S.viewer) has no settings of its own: it keeps the phone's, for where home is and so that its
+  // backups still carry them.
+  const theirs = S.viewer ? Store.pickSettings(obj.settings) : {};
+  if (Object.keys(theirs).length) { S.meta.phone = theirs; if (S.g) placeHome(); }
   if (more.home || more.gates || more.walkMin) delete S.meta.plan;      // tonight's loop had another start or length
   await saveMeta();
   if (n) load(); else render();
@@ -236,7 +298,7 @@ async function syncNow(asked) {
         await saveMeta();
       }
     }
-    const now = new Date().toISOString(), file = Store.exportFile(S.walks, S.pins, now, S.meta, S.blocked);
+    const now = new Date().toISOString(), file = Store.exportFile(S.walks, S.pins, now, settingsMeta(), S.blocked);
     const print = await Sync.fingerprint(file);
     if ((file.walks.length || file.pins.length || file.blocked.length) && print !== conf.sent) {
       const sha = await Sync.sendBackup(conf, file);
@@ -256,10 +318,10 @@ async function syncNow(asked) {
     else if (sent) toast("✓ Backup sent home");
     showOffer();
   } catch (e) {
-    if (asked) toast(e.kind === "away" ? "✕ No answer. Are you on your home Wi-Fi?" : `✕ Sync failed: ${e.message}`);
+    if (asked) toast(e.kind === "away" ? "✕ No answer. Are you on your home Wi-Fi?" + (S.viewer ? " If the browser asks to reach your local network, allow it." : "") : `✕ Sync failed: ${e.message}`);
     else if (e.kind === "passcode") toast("✕ Home sync: the passcode is wrong");
   } finally { syncing = false; }
-  if (sent && (S.mode === "plan" || S.mode === "saved")) render();      // the "not backed up" lines go
+  if (S.viewer || (sent && (S.mode === "plan" || S.mode === "saved"))) render();      // the "not backed up" lines go
 }
 const offerKey = () => (offered ? offered.kinds.map((k) => offered.list[k].sha256).join() : "");
 function showOffer() {
@@ -287,12 +349,12 @@ async function getOffered() {
     toast(e.kind === "away" ? "✕ The connection to home was lost. Try Sync again." : `✕ Sync failed: ${e.message}`);
   } finally { syncing = false; }
 }
-function openSync() {
+function openSync(back = "files") {
   const s = S.meta.sync || {};
-  menuPage("Home sync", "files");
+  menuPage("Home sync", back);
   $("menuBody").innerHTML = `
     <p class="small">At home, opening the app sends a backup of your walks to your own server and offers new map files. The address and
-      passcode stay on this phone.</p>
+      passcode stay on this device.</p>
     <p><input id="syncAddr" class="text" type="text" inputmode="url" placeholder="name.local:8786" aria-label="Server address"
       autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></p>
     <p><input id="syncCode" class="text" type="text" placeholder="passcode" aria-label="Passcode"
