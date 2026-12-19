@@ -17,6 +17,7 @@ pre { white-space: pre-wrap; font-size: .8rem; background: #111; padding: .6rem;
 
 /* main app layout */
 body.app { padding: 0; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: none; }
+.back { display: inline-block; text-decoration: none; position: sticky; z-index: 1; top: calc(env(safe-area-inset-top) + .5rem); }
 .small-btn { padding: .35rem .7rem; margin: 0; font-size: .9rem; }
 /* The map fills everything above the sheet; the menu button and the key float over it. */
 #mapWrap { flex: 1; min-height: 0; position: relative; }
