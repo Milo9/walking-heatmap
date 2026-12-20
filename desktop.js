@@ -183,7 +183,7 @@ function editChanged() {
 
 function sidePins(side) {
   const pins = [...livePins()].reverse();
-  side.innerHTML = `<p>Click the map to pin a display. Click a ★ to name or remove it.</p><ul class="list"></ul>`;
+  side.innerHTML = `<p>Click the map to pin a display. Click a ★ to name or remove it, or drag it to move it. <b>Ctrl + Z</b> takes a move back.</p><ul class="list"></ul>`;
   for (const p of pins) {
     const li = document.createElement("li"), go = document.createElement("button"), name = document.createElement("span"), day = document.createElement("span"), edit = document.createElement("button");
     name.textContent = `★ ${Store.pinName(p) || "No name"}`;
@@ -209,6 +209,12 @@ function sideBlocked(side) {
 const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
 const keep = () => undo.push({ edges: S.edit ? new Set(S.edit.edges) : null, blocked: new Set(map.blocked), merges: S.merges });
 async function undoStep() {
+  if (tab === "pins") {
+    const was = undo.pop();
+    if (!was) return;
+    await changePin(was.id, { lat: was.lat, lon: was.lon });
+    return toast("↶ Display moved back");
+  }
   if (paint) await paint.busy;
   let u;                                     // a click that changed nothing is passed over, and so is anything from before a merge
   do u = undo.pop(); while (u && (u.merges !== S.merges || (same(u.blocked, map.blocked) && (!u.edges || same(u.edges, S.edit.edges)))));
@@ -226,6 +232,30 @@ async function onMapTap(x, y) {
   const saved = addPin(x, y);
   render();
   return saved;
+}
+// On the Displays tab a ★ can be dragged. It is saved when it is let go; the phone gets the new place by home sync.
+function grabPin(x, y) {
+  const pin = tab === "pins" && S.mode === "browse" ? pinAt(x, y, 20 / map.view.scale) : null;
+  if (!pin) return null;
+  const [px, py] = pinLocal(pin);
+  let to = null;
+  return {
+    move(dx, dy) {
+      to = [px + dx, py + dy];
+      showPins();
+      const i = livePins().findIndex((p) => p.id === pin.id);
+      if (i >= 0) map.pins[i].splice(0, 2, ...to);
+      map.requestDraw();
+    },
+    async drop() {
+      if (!to) return;
+      const [lat, lon] = toLatLon(...to);
+      undo.push({ id: pin.id, lat: pin.lat, lon: pin.lon });
+      await changePin(pin.id, { lat, lon });
+      toast(`★ ${Store.pinName(pin) || "Display"} moved`);
+    },
+    cancel() { showPins(); map.requestDraw(); },
+  };
 }
 function showTab(k) { tab = k; undo = []; S.mode = k === "blocked" ? "blocked" : "browse"; if (k !== "walks") only(null); render(); }
 
@@ -252,6 +282,10 @@ function load() {
 async function main() {
   map = new MapView($("map"), onMapTap);
   map.onPaint = (x, y, first) => { if (S.mode !== "edit" && S.mode !== "blocked") return; if (first) keep(); return onPaint(x, y, first); };
+  map.onGrab = grabPin;
+  $("map").addEventListener("pointermove", (e) => {      // a star under the mouse shows that it can be moved
+    if (!e.buttons) $("map").classList.toggle("over", !!S.g && !!grabPin(...map.toWorld(e.offsetX, e.offsetY)));
+  });
   wirePage();
   await loadSaved();
   const put = Store.put;                     // every change to walks, displays or marks goes home by itself

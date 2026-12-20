@@ -33,6 +33,7 @@ body.desk { padding: 0; height: 100vh; display: flex; overflow: hidden; font-siz
 .desk #mapWrap { flex: 1; min-width: 0; }
 #map { cursor: grab; }
 #map.pick { cursor: crosshair; }
+#map.pick.over { cursor: move; }
 #tools { position: absolute; top: .7rem; right: .7rem; display: flex; gap: .6rem; }
 #tools .group { display: flex; gap: .2rem; background: rgba(24, 28, 36, .88); padding: .25rem; border-radius: 10px; }
 #key { position: absolute; left: .7rem; bottom: .7rem; display: flex; flex-wrap: wrap; gap: .2rem 1rem; background: rgba(24, 28, 36, .88); padding: .35rem .7rem; border-radius: 8px; font-size: .8rem; }

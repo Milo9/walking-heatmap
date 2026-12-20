@@ -59,6 +59,7 @@
       this.highlight = new Set();
       this.skipped = new Set();       // planned streets that were not walked (walk review): thin white dots
       this.onPaint = null;            // (x, y, first): Shift + drag with a mouse, instead of moving the map
+      this.onGrab = null;             // (x, y): a press on something that can be dragged returns { move(dx, dy), drop(), cancel() }, else null
       this.blocked = new Set();       // streets marked as not walkable: drawn with crosses
       this.pins = [];
       this.gates = [];                // [x, y, "S" | "E" | "S/E" | ""]: where walks start and end, white squares
@@ -630,6 +631,7 @@
 
     _bind() {
       const c = this.c;
+      let grab = null;                     // what the press took hold of: dragged instead of the map
       let start = null, moved = false, pinch = null, painting = 0;   // painting: 1 armed (Shift held at the press), 2 under way
       // Whenever a finger lands or lifts, the gesture restarts from the fingers still down and the view as it is now.
       const anchor = () => {
@@ -643,6 +645,8 @@
         this.pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
         moved = this.pointers.size > 1;      // two fingers are never a tap
         painting = e.shiftKey && this.onPaint && this.pointers.size === 1 ? 1 : 0;
+        if (grab) grab.cancel();             // a second finger
+        grab = this.onGrab && !painting && this.pointers.size === 1 ? this.onGrab(...this.toWorld(e.offsetX, e.offsetY)) : null;
         anchor();
       });
       c.addEventListener("pointermove", (e) => {
@@ -663,6 +667,7 @@
             this.onPaint(...this.toWorld(e.offsetX, e.offsetY), false);
           } else if (moved) {
             const [east, south] = this._unturn(dx, dy);
+            if (grab) return grab.move(east / this.view.scale, -south / this.view.scale);
             this.view.cx = start.cx - east / this.view.scale; this.view.cy = start.cy + south / this.view.scale;
             this.follow = false; this.requestDraw();
           }
@@ -671,6 +676,9 @@
       const end = (e) => {
         this.pointers.delete(e.pointerId);
         anchor();
+        const held = grab;
+        grab = null;
+        if (held && moved) { if (e.type === "pointerup") held.drop(); else held.cancel(); }
         if (this.aimAt !== null) this._spin();
         if (!moved && this.pointers.size === 0 && this.onTap) this.onTap(...this.toWorld(e.offsetX, e.offsetY));
       };
