@@ -119,7 +119,7 @@ async function clearSpots() {
 const CLEAR = `<button id="clearSpots" class="link">✕ Clear spots</button>`;
 function spotLine(p) {
   const n = spotIds().length;
-  if (!n) return "Tap a street on the map to send the walk past it.";
+  if (!n) return `Tap a street to send the walk past it${livePins().length ? ", or a ★ to go there" : ""}.`;
   const long = p.length > targetM() * 1.1 ? " Longer than usual, to get there." : "";
   return `Passes your ${n === 1 ? "spot" : `${n} spots`}. Tap a ◆ to remove it.${long} ${CLEAR}`;
 }
@@ -825,7 +825,10 @@ async function onMapTap(x, y) {
     toPlan(true);
     return;
   }
-  if (S.mode === "plan") return tapSpot(x, y);
+  if (S.mode === "plan") {               // a display opens its box, unless one of tonight's spots is nearer
+    const hit = pinAt(x, y, 20 / map.view.scale), far = (p) => { const [px, py] = pinLocal(p); return Math.hypot(px - x, py - y); };
+    return hit && !spots().some((p) => far(p) < far(hit)) ? nameBox(hit, false) : tapSpot(x, y);
+  }
   if (S.mode === "gates") return tapGate(x, y);
   if (S.mode === "walk") {               // a display on the way: go there, or name it
     const hit = !S.walk.sim && pinAt(x, y, 20 / map.view.scale);

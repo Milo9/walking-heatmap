@@ -8,7 +8,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 54;   // kept equal to version.json by ship
+const BUILD = 55;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -91,7 +91,7 @@ function nameBox(pin, fresh) {
     input.blur();
     if (removed) await changePin(pin.id, { deleted: true });
     else if (name !== was) await changePin(pin.id, { name });
-    if (S.mode === "pins" || S.viewer) render();
+    if (S.mode === "pins" || S.mode === "plan" || S.viewer) render();
     if (removed) toast("★ Display removed"); else if (name && name !== was) toast(`★ ${name}`);
   };
   if (S.viewer) {                      // the map stays in use: the star can be dragged meanwhile
