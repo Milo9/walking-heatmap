@@ -239,6 +239,7 @@ function syncSoon() {                        // a few seconds after the last cha
 // ---------- start ----------
 function load() {
   if (!S.seed) { S.mode = "start"; render(); return; }
+  keepData();
   S.g = Planner.buildGraph(S.seed);
   placeHome();
   map.setGraph(S.g, S.seed.base);

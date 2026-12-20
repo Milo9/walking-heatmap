@@ -8,7 +8,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 45;   // kept equal to version.json by ship
+const BUILD = 46;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -281,10 +281,11 @@ const syncOn = () => !!(S.meta.sync && S.meta.sync.addr && S.meta.sync.code);
 const syncBusy = () => S.mode === "walk" || S.mode === "edit";
 // A computer's browser asks before a website may reach devices at home, and "no answer" is all a page sees when it may not.
 async function whyAway() {
-  let state = "";
-  try { state = (await navigator.permissions.query({ name: "local-network-access" })).state; } catch { /* a browser that doesn't ask */ }
+  let state = "unknown";
+  try { state = (await navigator.permissions.query({ name: "local-network-access" })).state; } catch { /* Firefox asks too, but doesn't tell the page the answer */ }
   if (state === "denied") return "The browser is blocking this page from your home network. Click the icon to the left of the web address, set \"Local network access\" to Allow, reload the page and sync again.";
   if (state === "prompt") return "The browser needs your OK to reach your home network. Click Home sync, then \"Save and sync now\", and choose Allow when it asks.";
+  if (state === "unknown") return "The browser may be blocking this page from your home network. Click the icons to the left of the web address, clear any block on local network access, reload the page, sync again and choose Allow. Otherwise check the address (name, a colon, then the port number).";
   return "The server didn't answer. Check the address (name, a colon, then the port number) and that this computer is on your home network.";
 }
 async function syncNow(asked) {
@@ -447,6 +448,9 @@ function menuPage(title, back) {
 }
 
 // ---------- start, on either page ----------
+// Asks the browser not to clear the saved data. Firefox puts a question on screen for it, so the big-screen page waits until
+// it has something to keep: the question about the home network comes first.
+function keepData() { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); }
 function wirePage() {
   $("menuClose").onclick = () => $("menu").close();
   $("menu").addEventListener("click", (e) => { if (e.target === $("menu")) $("menu").close(); });   // a tap outside closes
@@ -468,7 +472,7 @@ function wirePage() {
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForUpdate(); });
   setInterval(() => { if (document.visibilityState === "visible") checkForUpdate(); }, UPDATE_EVERY_MS);
   checkForUpdate();
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  if (!S.viewer) keepData();
 }
 // Everything saved on this device, or the invented data of ?demo.
 async function loadSaved() {
