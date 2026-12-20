@@ -353,9 +353,12 @@
         ctx.setLineDash([]);
         for (const m of marks.turns) this._pill(m);
       }
-      if (this.track.length > 1) {         // GPS trail (footprints): thin dots in the chosen colour
-        ctx.globalAlpha = 0.9; ctx.strokeStyle = this.trailColour; ctx.lineWidth = 2.2; ctx.setLineDash([1, 5]);
-        this._path(this.track.flat()); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+      if (this.track.length > 1) {         // GPS trail (footprints): dots in the chosen colour, each on a dark rim
+        ctx.setLineDash([0, 10]);           // round caps turn zero-length dashes into round dots
+        for (const [colour, width] of [["#101318", 7.5], [this.trailColour, 4.5]]) {
+          ctx.strokeStyle = colour; ctx.lineWidth = width; this._path(this.track.flat()); ctx.stroke();
+        }
+        ctx.setLineDash([]);
       }
       for (const [x, y] of this.pins) this._star(...this.toScreen(x, y));   // pinned displays: white stars
       if (this.pins[this.pinOn]) {
