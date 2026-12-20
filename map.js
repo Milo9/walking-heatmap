@@ -62,6 +62,7 @@
       this.onGrab = null;             // (x, y): a press on something that can be dragged returns { move(dx, dy), drop(), cancel() }, else null
       this.blocked = new Set();       // streets marked as not walkable: drawn with crosses
       this.pins = [];
+      this.pinOn = -1;                // the pin whose name box is open: ringed
       this.gates = [];                // [x, y, "S" | "E" | "S/E" | ""]: where walks start and end, white squares
       this.spots = [];                // spots tonight's walk must pass: white diamonds
       this.view = { cx: 0, cy: 0, scale: 0.3 };
@@ -347,6 +348,10 @@
         this._path(this.track.flat()); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
       }
       for (const [x, y] of this.pins) this._star(...this.toScreen(x, y));   // pinned displays: white stars
+      if (this.pins[this.pinOn]) {
+        const [x, y] = this.toScreen(...this.pins[this.pinOn]);
+        for (const [colour, width] of [["#101318", 6], ["#ffffff", 2.5]]) { ctx.beginPath(); ctx.arc(x, y, 19, 0, 7); ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.stroke(); }
+      }
       for (const [x, y] of this.spots) this._diamond(...this.toScreen(x, y));
       const [hx, hy] = this.toScreen(...g.nodes[g.home]);   // home: hollow ring
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4; ctx.fillStyle = "#14171e";

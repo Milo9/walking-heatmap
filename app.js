@@ -183,10 +183,10 @@ function render() {
   $("legend").hidden = !S.g;
   $("legend").classList.toggle("folded", !!S.meta.keyFolded);
   $("lgRange").textContent = heatRange() === "all" ? "" : ` · ${heatRange()} days`;
-  $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : "tonight";
+  $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : S.mode === "walk" && S.walk.free ? "way home" : "tonight";
   $("lgHeat").textContent = `walked (brighter = more)${heatRange() === "all" ? "" : `, last ${heatRange()} days`}`;
   $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "gates" || S.mode === "blocked" || S.mode === "heat" || (S.mode === "history" && !picked)
-    || (S.mode === "walk" && S.walk.free);
+    || (S.mode === "walk" && S.walk.free && !S.plan);
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
   sheet.classList.toggle("folded", !!S.folded && (S.mode === "plan" || S.mode === "walk" || S.mode === "heat"));
@@ -239,12 +239,12 @@ function render() {
         <div class="row tight"><button id="finish">■ Finish</button>${S.walk.sim ? "" : `<button id="pinHere" class="secondary">★ Pin display</button>`}
         <button id="recentre" class="secondary">◎ Centre</button>
         <button id="cancelWalk" class="secondary" aria-label="Cancel walk">✕</button></div>
-        ${S.walk.free ? "" : `<div class="row tight"><button id="replan" class="secondary">↻ New route from here</button></div>`}
+        <div class="row tight">${S.walk.free ? `<button id="wayHome" class="secondary">⌂ Way home</button>` : `<button id="replan" class="secondary">↻ New route from here</button>`}</div>
         ${S.walk.sim ? `<div class="row tight"><button id="simSpeed" class="secondary">⏩ ${S.walk.sim.speed}×</button>
           <button id="simPause" class="secondary">⏸ Stop</button><button id="simDetour" class="secondary">↪ Detour</button>
           <button id="simLose" class="secondary">📶 No GPS</button></div>` : ""}`;
       $("finish").onclick = finishWalk;
-      if (!S.walk.free) $("replan").onclick = replanWalk;
+      if (S.walk.free) $("wayHome").onclick = wayHome; else $("replan").onclick = replanWalk;
       $("nextLine").onclick = toggleFold;
       if (S.walk.sim) simControls();
       else $("pinHere").onclick = async () => {
@@ -260,7 +260,7 @@ function render() {
     const w = S.walk;
     const next = nextTurn();
     const mins = Math.floor(((w.sim ? w.sim.clock : Date.now()) - w.started) / 60000);
-    if (w.free) $("nextLine").textContent = "Walking without a route";
+    if (w.free && !S.plan) $("nextLine").textContent = "Walking without a route";
     else if (!w.begun) $("nextLine").innerHTML = `Walk to the start: <b>S</b> on the map`;
     else $("nextLine").innerHTML = next ? `<b>${next.n}</b><span class="dir">${Planner.turnGlyph(next.dir)}</span>`
       + `<span class="dist">${distWords(next)}</span> ${next.text}${next.then ? ` <span class="then">then ${Planner.turnGlyph(next.then.dir)}</span>` : ""}`
@@ -412,13 +412,16 @@ let watchId = null, wake = null, tick = null;
 async function keepAwake() {
   try { if ("wakeLock" in navigator) wake = await navigator.wakeLock.request("screen"); } catch { wake = null; }
 }
-// free: a walk without a route. S.plan is empty until it ends; tonight's loop stays saved in S.meta.plan.
+// free: a walk without a route. S.plan is empty, or the way home once that was asked for; tonight's loop stays saved in S.meta.plan.
 function startWalk(resume, sim, free = !!(resume && resume.free)) {
   if (!resume) { startCompass(); unlockAudio(); }   // from the Start tap; a resumed walk gets them from ◎ Centre
   const started = resume ? resume.started : Date.now(), track = resume ? resume.track || [] : [];
   const at = (resume && resume.at) || { step: 0, m: 0 };      // a re-planned walk goes on from its new part
   const totalM = (resume && resume.totalM) || (S.plan ? S.plan.length : targetM());        // sets when to be home
-  if (free) S.plan = null;
+  if (free) {
+    const way = resume && resume.way, steps = way && Planner.chainFrom(S.g, way.keys.map((k) => S.g.keyIndex.get(k)), way.start);
+    S.plan = steps ? { steps, turns: Planner.turns(S.g, steps) } : null;
+  }
   S.walk = { started, track, free, status: "starting…", progress: at.step, into: at.m, on: false, totalM, begun: free || !gated() || !!(resume && resume.begun), sim: sim ? newSim(started) : null };
   S.mode = "walk";
   map.follow = true;
@@ -427,7 +430,7 @@ function startWalk(resume, sim, free = !!(resume && resume.free)) {
     render();
     return;
   }
-  S.meta.walk = { day: todayKey(), started, track, totalM, at, begun: S.walk.begun, free };
+  S.meta.walk = { day: todayKey(), started, track, totalM, at, begun: S.walk.begun, free, way: (resume && resume.way) || null };
   keepAwake();
   if (navigator.geolocation) {
     watchId = navigator.geolocation.watchPosition(onFix, (e) => { S.walk.status = "unavailable (" + (e.message || e.code) + ")"; render(); },
@@ -455,15 +458,39 @@ function addFix(p) {
   if (!w.sim && w.track.length % 10 === 0) { S.meta.walk.track = w.track; saveMeta(); }
 }
 
+// The trail in map metres, and where the walker was some 20 m ago: tells which way they go.
+function trail() {
+  const pts = S.walk.track.map(([t, lat, lon, acc]) => [t, ...toLocal(lat, lon), acc]), { x, y } = map.pos;
+  let before = null;
+  for (let i = pts.length - 1; i >= 0 && !before; i--) if (Math.hypot(pts[i][1] - x, pts[i][2] - y) >= 20) before = [pts[i][1], pts[i][2]];
+  return { pts, before, x, y };
+}
+// On a walk without a route: close to the shortest way home, past the most houses not passed before. Another tap starts again from here.
+function wayHome() {
+  const w = S.walk;
+  if (!map.pos || !w.track.length) return toast("Waiting for GPS…");
+  const { pts, before, x, y } = trail();
+  if (S.g.edges[Planner.standing(S.g, x, y, before).e].inside) return toast("You're inside your entrances already");
+  const p = Planner.wayHome(S.g, { x, y, before, walked: Planner.matchTrack(S.g, pts, []).edges, walks: Planner.walksToIds(S.g, liveWalks()) });
+  if (!p) return toast("✕ No way home found from here");
+  S.plan = p;
+  w.progress = p.at.step; w.into = p.at.m;
+  w.cued = null;                         // turn numbers start over
+  Object.assign(S.meta.walk, { way: { start: p.steps[0].from, keys: savedSteps() }, at: p.at, track: w.track });
+  saveMeta();
+  trackProgress();
+  render();
+  const min = (m) => Math.max(1, Math.round(m / Planner.PACE_MPS / 60)), back = before && p.steps[0].from !== Planner.standing(S.g, x, y, before).from;
+  toast(`${back ? "↶ Turn around. " : ""}⌂ About ${min(p.leftM)} min home${p.unseen ? `, past ${p.unseen} new house${p.unseen === 1 ? "" : "s"}` : ""}`
+    + (min(p.leftM) > min(p.shortestM) ? ` (shortest: ${min(p.shortestM)} min)` : ""));
+}
+
 // "New route from here": the rest of the walk planned again from the walker's place, through streets not walked yet,
 // to be home when the first plan would have been. The walked part stays in the plan.
 function replanWalk() {
   const w = S.walk;
   if (!S.plan || !map.pos || !w.track.length) return toast("Waiting for GPS…");
-  const now = w.sim ? w.sim.clock : Date.now(), pts = w.track.map(([t, lat, lon, acc]) => [t, ...toLocal(lat, lon), acc]);
-  const { x, y } = map.pos;
-  let before = null;                     // where the walker was some 20 m ago: tells which way they go
-  for (let i = pts.length - 1; i >= 0 && !before; i--) if (Math.hypot(pts[i][1] - x, pts[i][2] - y) >= 20) before = [pts[i][1], pts[i][2]];
+  const now = w.sim ? w.sim.clock : Date.now(), { pts, before, x, y } = trail();
   const behind = S.plan.steps.slice(0, w.progress).map((s) => s.e);
   const walked = Planner.matchTrack(S.g, pts, behind).edges;
   if (S.g.edges[Planner.standing(S.g, x, y, before).e].inside && !w.on) return toast("Walk out to the street first");
@@ -585,6 +612,7 @@ function gateMarks() {
   if (S.mode === "gates") return S.g.gates.map((n) => [...S.g.nodes[n], ""]);
   if ((S.mode !== "plan" && S.mode !== "walk") || !S.plan) return [];
   const s = S.plan.steps[0].from, e = S.plan.steps[S.plan.steps.length - 1].to;
+  if (S.walk && S.walk.free) return [[...S.g.nodes[e], "E"]];        // the way home starts in the street
   return s === e ? [[...S.g.nodes[s], "S/E"]] : [[...S.g.nodes[e], "E"], [...S.g.nodes[s], "S"]];
 }
 
@@ -695,6 +723,7 @@ function stopWalk(keepTrack) {
   clearInterval(simTimer);
   simTimer = null;
   clearInterval(tick);
+  if (S.walk.free) S.plan = null;          // the way home was not a plan for the walk; toPlan() brings tonight's loop back
   if (wake) wake.release().catch(() => {});
   wake = null;
   map.pos = null;

@@ -514,6 +514,40 @@
       direct: !!rest.direct, tailSet: rest.edgeSet, leftM: back ? rest.length - at.m : rest.length + toCorner };
   }
 
+  // The way home from (x, y): among the ways not much longer than the shortest, the one past the most houses never passed
+  // before (o.walks), nor tonight (o.walked). Found by making streets with unseen houses cheaper in steps.
+  // o: { x, y, before: a place some metres back or null, walked: edge ids, walks, now, extra }. null: no way there.
+  // The first step is the street underfoot, whole; at.m says how far along it the walker is.
+  const WAY_EXTRA = 0.25, WAY_PULLS = [0, 1, 2, 4, 8, 15, 30, 60];      // metres a house is worth
+  function wayHome(g, o) {
+    const now = o.now ?? Date.now(), hist = history(o.walks || []), walked = new Set(o.walked);
+    const here = standing(g, o.x, o.y, o.before), len = g.edges[here.e].m;
+    const unseen = (id) => (hist.has(id) || walked.has(id) || id === here.e ? 0 : g.edges[id].houses);
+    const starts = [{ step: { e: here.e, from: here.from, to: here.to }, m: here.m }, { step: { e: here.e, from: here.to, to: here.from }, m: len - here.m }];
+    const search = (closed) => {             // closed: what a street that no route uses costs
+      const ways = [];
+      for (const pull of WAY_PULLS) for (const { step, m } of starts) {
+        const cost = (id) => { const e = g.edges[id]; return e.off || id === here.e ? closed * e.m : Math.max(0.15 * e.m, e.m - pull * unseen(id)); };
+        for (const gate of g.gates) {
+          const rest = shortest(g, step.to, gate, cost);
+          if (!rest) continue;
+          const ids = new Set(rest.map((s) => s.e));
+          ways.push({ steps: [step, ...rest], m, leftM: len - m + rest.reduce((sum, s) => sum + g.edges[s.e].m, 0),
+            unseen: [...ids].reduce((sum, id) => sum + unseen(id), 0) });
+        }
+      }
+      return ways;
+    };
+    let ways = search(Infinity);
+    if (!ways.length) ways = search(5);      // standing among streets marked as not walkable: out of there first
+    if (!ways.length) return null;
+    const least = ways.reduce((a, b) => (b.leftM < a.leftM || (b.leftM === a.leftM && b.unseen > a.unseen) ? b : a));
+    const most = least.leftM * (1 + (o.extra ?? WAY_EXTRA));
+    const best = ways.filter((w) => w.leftM <= most).reduce((a, b) => (b.unseen > a.unseen || (b.unseen === a.unseen && b.leftM < a.leftM) ? b : a), least);
+    return { ...finish(g, { steps: best.steps, ...scoreRoute(g, best.steps, (id) => freshness(hist, id, now)) }),
+      at: { step: 0, m: best.m }, leftM: best.leftM, unseen: best.unseen, shortestM: least.leftM, shortestUnseen: least.unseen };
+  }
+
   function finish(g, c) {
     return {
       steps: c.steps, length: c.length, score: c.score, newM: c.newM, houses: c.houses,
@@ -969,7 +1003,7 @@
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setGates, setBlocked, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, replan, reversed, standing, onEdge, turns, stepPoints, chainSteps, cutStep, follow, scoreRoute,
+  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setGates, setBlocked, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, replan, wayHome, reversed, standing, onEdge, turns, stepPoints, chainSteps, chainFrom, cutStep, follow, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng,
     metresFor, minutesFor, stepLength, LENGTH_MIN, LENGTH_MAX, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

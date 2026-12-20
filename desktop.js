@@ -191,7 +191,7 @@ function sidePins(side) {
     go.append(name, day); go.title = "Show on the map"; go.dataset.key = `g-${p.id}`;
     go.onclick = () => map.fitRadius(250, ...pinLocal(p));
     edit.textContent = "✎"; edit.className = "small-btn"; edit.title = "Name or remove"; edit.setAttribute("aria-label", "Name or remove"); edit.dataset.key = `e-${p.id}`;
-    edit.onclick = () => nameBox(p, false);
+    edit.onclick = () => { map.fitRadius(250, ...pinLocal(p)); nameBox(p, false); };
     li.append(go, edit);
     side.querySelector(".list").append(li);
   }
@@ -210,9 +210,11 @@ const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
 const keep = () => undo.push({ edges: S.edit ? new Set(S.edit.edges) : null, blocked: new Set(map.blocked), merges: S.merges });
 async function undoStep() {
   if (tab === "pins") {
-    const was = undo.pop();
+    let was;                                 // a display removed since is passed over
+    do was = undo.pop(); while (was && !livePins().some((p) => p.id === was.id));
     if (!was) return;
     await changePin(was.id, { lat: was.lat, lon: was.lon });
+    render();
     return toast("↶ Display moved back");
   }
   if (paint) await paint.busy;
@@ -228,16 +230,20 @@ async function onMapTap(x, y) {
   if (S.mode === "edit" || S.mode === "blocked") { keep(); return tapStreet(x, y); }
   if (tab !== "pins") return;
   const hit = pinAt(x, y, 20 / map.view.scale);
-  if (hit) return nameBox(hit, false);
+  if (hit) return hit.id === S.pinOpen ? undefined : nameBox(hit, false);
+  if (S.pinOpen) return $("pinBox").close();         // a click beside the star being edited only ends that
   const saved = addPin(x, y);
   render();
   return saved;
 }
 // On the Displays tab a ★ can be dragged. It is saved when it is let go; the phone gets the new place by home sync.
 function grabPin(x, y) {
-  const pin = tab === "pins" && S.mode === "browse" ? pinAt(x, y, 20 / map.view.scale) : null;
+  if (tab !== "pins" || S.mode !== "browse") return null;
+  const reach = 20 / map.view.scale, open = livePins().find((p) => p.id === S.pinOpen);      // while one is edited, only that one moves
+  const pin = open || pinAt(x, y, reach);
   if (!pin) return null;
   const [px, py] = pinLocal(pin);
+  if (Math.hypot(px - x, py - y) > reach) return null;
   let to = null;
   return {
     move(dx, dy) {
@@ -252,12 +258,20 @@ function grabPin(x, y) {
       const [lat, lon] = toLatLon(...to);
       undo.push({ id: pin.id, lat: pin.lat, lon: pin.lon });
       await changePin(pin.id, { lat, lon });
+      render();                              // the list leads to the new place
       toast(`★ ${Store.pinName(pin) || "Display"} moved`);
     },
     cancel() { showPins(); map.requestDraw(); },
   };
 }
-function showTab(k) { tab = k; undo = []; S.mode = k === "blocked" ? "blocked" : "browse"; if (k !== "walks") only(null); render(); }
+// The name box sits in a corner of the map: the upper one when the star is under the lower one.
+function placeBox(pin) {
+  const box = $("pinBox"), r = $("map").getBoundingClientRect(), [sx, sy] = map.toScreen(...pinLocal(pin));
+  box.classList.remove("up");
+  const b = box.getBoundingClientRect();
+  box.classList.toggle("up", sx + r.x > b.x - 30 && sy + r.y > b.y - 30);
+}
+function showTab(k) { if ($("pinBox").open) $("pinBox").close(); tab = k; undo = []; S.mode = k === "blocked" ? "blocked" : "browse"; if (k !== "walks") only(null); render(); }
 
 // ---------- sync ----------
 let soon = null;
@@ -300,7 +314,8 @@ async function main() {
   $("zoomOut").onclick = () => zoom(1 / 1.4);
   $("fit").onclick = () => (S.mode === "edit" ? fitEdges([...S.edit.edges]) : fitShown());
   document.addEventListener("keydown", (e) => {
-    if (!S.g || document.querySelector("dialog[open]") || /^(INPUT|SELECT)$/.test(e.target.tagName) && e.target.type !== "checkbox") return;
+    if (e.key === "Escape" && $("pinBox").open) return $("pinBox").close();
+    if (!S.g || document.querySelector("dialog[open]:not(#pinBox)") || /^(INPUT|SELECT)$/.test(e.target.tagName) && e.target.type !== "checkbox") return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoStep(); }
     if (e.key === "Escape") { if (S.mode === "edit") cancelEdit(); else if (tab === "walks") { only(null); render(); } }
   });

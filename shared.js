@@ -8,7 +8,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 51;   // kept equal to version.json by ship
+const BUILD = 52;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -69,15 +69,20 @@ async function changePin(id, change) { // looked up again: home sync may have me
 // A display's name: asked when it is pinned, and again on a tap on its star. The pin is already saved, so the name can be
 // skipped, and closing the box any way but Remove keeps what was typed. A box of its own: the sheet is rebuilt by render().
 function nameBox(pin, fresh) {
-  const box = $("pinBox"), input = $("pinName"), was = Store.pinName(pin), opened = Date.now();
+  const box = $("pinBox"), input = $("pinName");
+  if (box.open) { const done = box.onclose; box.close(); done(); }      // big screen: straight from one display to another
+  const was = Store.pinName(pin), opened = Date.now();
   let removed = false;
   const settled = () => Date.now() - opened > 350;      // the click that follows the opening tap isn't for this box
   $("pinTitle").textContent = fresh ? "★ Display pinned" : "★ Display";
   input.value = was;
   $("pinForm").onsubmit = (e) => { e.preventDefault(); if (settled()) box.close(); };
   $("pinRemove").onclick = () => { if (settled()) { removed = true; box.close(); } };
-  box.onclick = (e) => { if (e.target === box && settled()) box.close(); };
+  box.onclick = (e) => { if (!S.viewer && e.target === box && settled()) box.close(); };
   box.onclose = async () => {
+    if (box.open) return;              // the late event of a box that gave way to this one
+    S.pinOpen = null;
+    showPins(); map.draw();
     const name = Store.pinName({ name: input.value });
     input.blur();
     if (removed) await changePin(pin.id, { deleted: true });
@@ -85,10 +90,18 @@ function nameBox(pin, fresh) {
     if (S.mode === "pins" || S.viewer) render();
     if (removed) toast("★ Display removed"); else if (name && name !== was) toast(`★ ${name}`);
   };
-  box.showModal();
+  if (S.viewer) {                      // the map stays in use: the star can be dragged meanwhile
+    S.pinOpen = pin.id;
+    box.show();
+    placeBox(pin);
+    showPins(); map.draw();
+  } else box.showModal();
   if (fresh) input.focus(); else $("pinSave").focus();
 }
-function showPins() { map.pins = S.g ? livePins().map((p) => [...pinLocal(p), Store.pinName(p)]) : []; }
+function showPins() {
+  map.pins = S.g ? livePins().map((p) => [...pinLocal(p), Store.pinName(p)]) : [];
+  map.pinOn = S.pinOpen ? livePins().findIndex((p) => p.id === S.pinOpen) : -1;
+}
 function pinAt(x, y, radiusM) {
   let best = null, bd = radiusM;
   for (const p of livePins()) {
