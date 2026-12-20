@@ -151,7 +151,7 @@ function makeTour(longer) {
 }
 
 // ---------- rendering ----------
-// Fold the sheet down to its first line (plan and walk screens) for a bigger map; the map keeps its view.
+// Fold the sheet down to its first line (plan, walk and heatmap screens) for a bigger map; the map keeps its view.
 function toggleFold() {
   S.folded = !S.folded;
   $("sheet").classList.toggle("folded", S.folded);
@@ -188,7 +188,7 @@ function render() {
   $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "gates" || S.mode === "blocked" || S.mode === "heat" || (S.mode === "history" && !picked);
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
-  sheet.classList.toggle("folded", !!S.folded && (S.mode === "plan" || S.mode === "walk"));
+  sheet.classList.toggle("folded", !!S.folded && (S.mode === "plan" || S.mode === "walk" || S.mode === "heat"));
   if (S.mode === "start") {
     sheet.innerHTML = `<h2>Welcome</h2>
       <p>Import your seed file (made on the computer) to start. It stays on this phone.</p>
@@ -201,7 +201,7 @@ function render() {
     const isTour = p && p.visited;
     sheet.innerHTML = p ? `
       <h2 class="fold" id="foldBtn">${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${p.minutes} min</h2>
-      <p class="small">${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} new${p.houses ? `, about ${p.houses} houses` : ""}, ${p.turns.length} turns.</p>
+      <p class="small">${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} new${p.houses ? `, about ${p.houses} houses` : ""}, ${p.turns.length} turns. <button id="hideRoute" class="link">Hide route</button></p>
       ${isTour ? "" : `<p class="small">${spotLine(p)}</p>`}
       <div class="row tight"><button id="startWalk">▶ Start</button><button id="walked" class="secondary">✓ Walked it</button>
         <button id="showTurns" class="secondary">☰ Turns</button></div>
@@ -226,6 +226,7 @@ function render() {
       $("walked").onclick = () => startEdit(new Set(p.steps.map((s) => s.e)), null);
       $("showTurns").onclick = () => { $("turnList").hidden = !$("turnList").hidden; };
       $("foldBtn").onclick = toggleFold;
+      $("hideRoute").onclick = showHeat;          // the map stays where it is
       if ($("backup2")) $("backup2").onclick = backup;
     }
   } else if (S.mode === "walk") {
@@ -340,13 +341,13 @@ function render() {
     const walks = Planner.walksToIds(S.g, liveWalks());
     const n = walks.filter((w) => Date.parse(w.date) >= since).length;
     const c = Planner.coverage(S.g, walks, since, COVER_M);
-    const pick = (key, label) => `<button id="heat-${key}" class="${heatRange() === key ? "" : "secondary"}">${heatRange() === key ? "✓ " : ""}${label}</button>`;
-    sheet.innerHTML = `<h2>◐ Heatmap</h2>
-      <div class="row">${pick("7", "7 days")}${pick("90", "90 days")}${pick("all", "All")}</div>
+    sheet.innerHTML = `<h2 class="fold" id="foldBtn">◐ Heatmap</h2>
+      <div class="row">${HEAT_RANGES.map(([key, label]) => `<button id="heat-${key}" class="${heatRange() === key ? "" : "secondary"}">${heatRange() === key ? "✓ " : ""}${label}</button>`).join("")}</div>
       <p>${n} walk${n === 1 ? "" : "s"}. Side streets walked within ${COVER_M / 1000} km of home: ${Math.round(c.share * 100)}% (${km(c.done)} of ${km(c.total)}).</p>
       <p class="small">Brighter and thicker = walked more often. Tonight's map shows the same range; plans still use every walk.</p>
-      <div class="row"><button id="heatDone" class="secondary">✓ Done</button></div>`;
-    for (const key of ["7", "90", "all"]) $(`heat-${key}`).onclick = () => { S.meta.heatRange = key; saveMeta(); render(); };
+      <div class="row"><button id="heatDone" class="secondary">← Tonight's route</button></div>`;
+    for (const [key] of HEAT_RANGES) $(`heat-${key}`).onclick = () => setHeatRange(key);
+    $("foldBtn").onclick = toggleFold;
     $("heatDone").onclick = () => toPlan(false);
   } else if (S.mode === "saved") {
     const safe = syncOn() && !unbackedCount();
@@ -361,6 +362,19 @@ function render() {
   map.draw();
   maybeShowUpdate();
   showOffer();
+}
+
+// The map without a route: walked streets only. Tonight's loop is kept for the way back.
+function showHeat() {
+  S.folded = false;                  // its range buttons are under the fold
+  S.mode = "heat";
+  render();
+}
+const HEAT_RANGES = [["7", "7 days"], ["90", "90 days"], ["all", "All"]];
+function setHeatRange(key) {         // on any screen, also mid-walk
+  S.meta.heatRange = key;
+  saveMeta();
+  render();
 }
 
 function showWalk(id) {
@@ -808,6 +822,8 @@ function openMenu(page = "") {
     $("menuBody").innerHTML = `
       <div class="swatches">${LAYERS.map(([k, name]) => `<button class="secondary" data-layer="${k}"${k === "satellite" && !photos()
         ? " disabled" : ""}>${k === shownLayer() ? "✓ " : ""}${name}</button>`).join("")}</div>
+      ${S.g ? `<p class="menuLabel">Heatmap shows</p><div class="swatches">${HEAT_RANGES.map(([k, name]) => `<button class="secondary" data-range="${k}">${
+        k === heatRange() ? "✓ " : ""}${name}</button>`).join("")}</div>` : ""}
       ${screens ? `<div class="grid">${item("mHeat", "◐ Heatmap")}${item("mHistory", `🗓 Past walks (${liveWalks().length})`)}
         ${item("mPins", `★ Displays (${livePins().length})`)}${item("mBlocked", `✕ Can't walk (${map.blocked.size})`)}</div>` : ""}
       <div class="col menuMore">${item("mSettings", "⚙\uFE0E Settings <span>›</span>")}${item("mFiles", "⇄ Backup and files <span>›</span>")}</div>`;
@@ -821,7 +837,7 @@ function openMenu(page = "") {
   go("mImport", () => $("fileIn").click());
   go("mBackup", backup);
   go("mSim", () => startWalk(null, true));
-  go("mHeat", () => { screen("heat")(); fitEdges([...map.heat.keys()]); });
+  go("mHeat", () => { showHeat(); fitEdges([...map.heat.keys()]); });
   go("mHistory", () => { S.hist = { sel: null, limit: 40 }; screen("history")(); });
   go("mPins", screen("pins"));
   go("mBlocked", screen("blocked"));
@@ -834,6 +850,7 @@ function openMenu(page = "") {
     openMenu("settings");
   });
   $("menuBody").querySelectorAll("[data-layer]").forEach((b) => { b.onclick = () => setLayer(b.dataset.layer); });   // closes the menu
+  $("menuBody").querySelectorAll("[data-range]").forEach((b) => { b.onclick = () => { $("menu").close(); setHeatRange(b.dataset.range); }; });
   $("menuBody").querySelectorAll("[data-colour]").forEach((b) => { b.onclick = () => setTrailColour(b.dataset.colour); });
   if ($("mColour")) $("mColour").onchange = (e) => setTrailColour(e.target.value);
   if (!$("menu").open) $("menu").showModal();
