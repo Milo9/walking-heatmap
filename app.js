@@ -284,7 +284,7 @@ function render() {
     $("toolBlock").onclick = () => { e.tool = "block"; render(); };
     if ($("discard")) $("discard").onclick = () => {
       if (e.walk) { S.edit = null; S.mode = "history"; render(); }      // fixing a saved walk: back to it, unchanged
-      else if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; toPlan(false); }
+      else if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; delete S.meta.walk; saveMeta(); toPlan(false); }
     };
   } else if (S.mode === "home") {
     sheet.innerHTML = `<h2>⌂ Move home</h2>
@@ -700,7 +700,8 @@ function stopWalk(keepTrack) {
   map.pos = null;
   stopCompass();
   map.level();
-  if (S.meta.walk) { delete S.meta.walk; saveMeta(); }
+  // Without a route the GPS trail is all there is: kept until the check screen is done, so closing the app there loses nothing.
+  if (keepTrack && S.walk.free) { S.meta.walk.track = S.walk.track; saveMeta(); } else if (S.meta.walk) { delete S.meta.walk; saveMeta(); }
   if (!keepTrack) { S.walk = null; toPlan(false); }
 }
 function finishWalk() {
@@ -777,6 +778,7 @@ async function saveEdit() {
   await saveWalks();
   delete S.meta.plan;
   delete S.meta.spots;                   // they were for this walk
+  delete S.meta.walk;
   await saveMeta();
   S.edit = null; S.walk = null; S.plan = null;
   S.mode = "saved";

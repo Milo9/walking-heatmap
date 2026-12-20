@@ -707,7 +707,7 @@
       const [px, py] = visits[i - 1].to, [qx, qy] = visits[i].from;
       let best = null;
       for (const n of [a.a, a.b]) for (const m of [b.a, b.b]) {
-        const way = shortest(g, n, m, (id) => g.edges[id].m);
+        const way = shortest(g, n, m, (id) => (g.edges[id].blocked ? Infinity : g.edges[id].m));
         const len = way ? way.reduce((sum, s) => sum + g.edges[s.e].m, 0) : Infinity;
         if (!best || len < best.len) best = { way, len };
       }
