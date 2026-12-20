@@ -183,14 +183,14 @@ function editChanged() {
 
 function sidePins(side) {
   const pins = [...livePins()].reverse();
-  side.innerHTML = `<p>Click the map to pin a display. Click a ★ to name or remove it, or drag it to move it. <b>Ctrl + Z</b> takes a move back.</p><ul class="list"></ul>`;
+  side.innerHTML = `<p>Click the map to pin a display. Click a ★, or its ✎ here, to name, move or remove it. <b>Ctrl + Z</b> takes a move back.</p><ul class="list"></ul>`;
   for (const p of pins) {
     const li = document.createElement("li"), go = document.createElement("button"), name = document.createElement("span"), day = document.createElement("span"), edit = document.createElement("button");
     name.textContent = `★ ${Store.pinName(p) || "No name"}`;
     day.textContent = p.date ? new Date(p.date).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
     go.append(name, day); go.title = "Show on the map"; go.dataset.key = `g-${p.id}`;
     go.onclick = () => map.fitRadius(250, ...pinLocal(p));
-    edit.textContent = "✎"; edit.className = "small-btn"; edit.title = "Name or remove"; edit.setAttribute("aria-label", "Name or remove"); edit.dataset.key = `e-${p.id}`;
+    edit.textContent = "✎"; edit.className = "small-btn"; edit.title = "Name, move or remove"; edit.setAttribute("aria-label", "Name, move or remove"); edit.dataset.key = `e-${p.id}`;
     edit.onclick = () => { map.fitRadius(250, ...pinLocal(p)); nameBox(p, false); };
     li.append(go, edit);
     side.querySelector(".list").append(li);
@@ -236,14 +236,13 @@ async function onMapTap(x, y) {
   render();
   return saved;
 }
-// On the Displays tab a ★ can be dragged. It is saved when it is let go; the phone gets the new place by home sync.
+// The ★ whose name box is open can be dragged; any other drag moves the map. It is saved when it is let go; the phone gets the new place by home sync.
 function grabPin(x, y) {
   if (tab !== "pins" || S.mode !== "browse") return null;
-  const reach = 20 / map.view.scale, open = livePins().find((p) => p.id === S.pinOpen);      // while one is edited, only that one moves
-  const pin = open || pinAt(x, y, reach);
+  const pin = livePins().find((p) => p.id === S.pinOpen);
   if (!pin) return null;
   const [px, py] = pinLocal(pin);
-  if (Math.hypot(px - x, py - y) > reach) return null;
+  if (Math.hypot(px - x, py - y) > 20 / map.view.scale) return null;
   let to = null;
   return {
     move(dx, dy) {
@@ -297,7 +296,7 @@ async function main() {
   map = new MapView($("map"), onMapTap);
   map.onPaint = (x, y, first) => { if (S.mode !== "edit" && S.mode !== "blocked") return; if (first) keep(); return onPaint(x, y, first); };
   map.onGrab = grabPin;
-  $("map").addEventListener("pointermove", (e) => {      // a star under the mouse shows that it can be moved
+  $("map").addEventListener("pointermove", (e) => {      // the star being edited shows that it can be moved
     if (!e.buttons) $("map").classList.toggle("over", !!S.g && !!grabPin(...map.toWorld(e.offsetX, e.offsetY)));
   });
   wirePage();
