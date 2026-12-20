@@ -8,7 +8,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 44;   // kept equal to version.json by ship
+const BUILD = 45;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -279,6 +279,14 @@ const SYNC_GAP_MS = 60 * 1000;
 let syncing = false, lastSync = 0, offered = null, declined = "";
 const syncOn = () => !!(S.meta.sync && S.meta.sync.addr && S.meta.sync.code);
 const syncBusy = () => S.mode === "walk" || S.mode === "edit";
+// A computer's browser asks before a website may reach devices at home, and "no answer" is all a page sees when it may not.
+async function whyAway() {
+  let state = "";
+  try { state = (await navigator.permissions.query({ name: "local-network-access" })).state; } catch { /* a browser that doesn't ask */ }
+  if (state === "denied") return "The browser is blocking this page from your home network. Click the icon to the left of the web address, set \"Local network access\" to Allow, reload the page and sync again.";
+  if (state === "prompt") return "The browser needs your OK to reach your home network. Click Home sync, then \"Save and sync now\", and choose Allow when it asks.";
+  return "The server didn't answer. Check the address (name, a colon, then the port number) and that this computer is on your home network.";
+}
 async function syncNow(asked) {
   if (!syncOn() || syncing || syncBusy() || (!asked && Date.now() - lastSync < SYNC_GAP_MS)) return;
   syncing = true;
@@ -290,6 +298,7 @@ async function syncNow(asked) {
     const first = S.viewer && asked && !conf.at;       // the browser may be asking whether this page may reach the local network
     if (first) toast("… Connecting. If the browser asks to reach your local network, allow it.");
     const list = await Sync.listing(conf, first ? 60000 : undefined), theirs = list.backup;
+    S.syncTrouble = "";
     let merged = false;
     if (theirs && theirs.sha256 !== conf.got && theirs.sha256 !== conf.sentSha) {
       const f = await Sync.download(conf, "backup", theirs.sha256), obj = JSON.parse(f.text);
@@ -320,7 +329,8 @@ async function syncNow(asked) {
     else if (sent) toast("✓ Backup sent home");
     showOffer();
   } catch (e) {
-    if (asked) toast(e.kind === "away" ? "✕ No answer. Are you on your home Wi-Fi?" + (S.viewer ? " If the browser asks to reach your local network, allow it." : "") : `✕ Sync failed: ${e.message}`);
+    if (S.viewer && (asked || conf.at)) S.syncTrouble = e.kind === "away" ? await whyAway() : e.message;
+    if (asked) toast(e.kind === "away" ? "✕ No answer. Are you on your home Wi-Fi?" : `✕ Sync failed: ${e.message}`);
     else if (e.kind === "passcode") toast("✕ Home sync: the passcode is wrong");
   } finally { syncing = false; }
   if (S.viewer || (sent && (S.mode === "plan" || S.mode === "saved"))) render();      // the "not backed up" lines go

@@ -75,6 +75,8 @@ function render() {
   $("layers").innerHTML = LAYERS.map(([k, name]) => `<button data-layer="${k}" class="${k === map.layer ? "" : "secondary"}"${k === "satellite" && !photos() ? " disabled title=\"No photos on this device yet\"" : ""}>${k === map.layer ? "✓ " : ""}${name}</button>`).join("");
   const at = S.meta.sync && S.meta.sync.at;
   $("syncLine").textContent = !syncOn() ? "Home sync is off" : at ? `Synced ${new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "Not synced yet";
+  $("trouble").hidden = !S.syncTrouble;
+  $("trouble").textContent = S.syncTrouble ? `⚠ Sync failed. ${S.syncTrouble}` : "";
   $("syncBtn").disabled = $("importBtn").disabled = editing;
   $("tabs").hidden = !ready || editing;
   $("tabs").innerHTML = [["walks", `Walks (${liveWalks().length})`], ["pins", `★ Displays (${livePins().length})`], ["blocked", `✕ Can't walk (${map.blocked.size})`]]
