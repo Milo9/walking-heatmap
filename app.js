@@ -177,7 +177,7 @@ function render() {
   $("credit").hidden = !map.photosOn();
   $("credit").textContent = map.photosOn() ? map.imagery.credit || "" : "";
   showPins();
-  map.spots = S.g && (S.mode === "plan" || S.mode === "walk") && !(S.plan && S.plan.visited) ? spots().map(pinLocal) : [];
+  map.spots = S.g && (S.mode === "plan" || S.mode === "walk") && !(S.plan && S.plan.visited) && !(S.walk && S.walk.free) ? spots().map(pinLocal) : [];
   map.gates = S.g ? gateMarks() : [];
   $("lgSpot").hidden = !map.spots.length;
   $("legend").hidden = !S.g;
@@ -185,7 +185,8 @@ function render() {
   $("lgRange").textContent = heatRange() === "all" ? "" : ` · ${heatRange()} days`;
   $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : "tonight";
   $("lgHeat").textContent = `walked (brighter = more)${heatRange() === "all" ? "" : `, last ${heatRange()} days`}`;
-  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "gates" || S.mode === "blocked" || S.mode === "heat" || (S.mode === "history" && !picked);
+  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "gates" || S.mode === "blocked" || S.mode === "heat" || (S.mode === "history" && !picked)
+    || (S.mode === "walk" && S.walk.free);
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
   sheet.classList.toggle("folded", !!S.folded && (S.mode === "plan" || S.mode === "walk" || S.mode === "heat"));
@@ -238,12 +239,12 @@ function render() {
         <div class="row tight"><button id="finish">■ Finish</button>${S.walk.sim ? "" : `<button id="pinHere" class="secondary">★ Pin display</button>`}
         <button id="recentre" class="secondary">◎ Centre</button>
         <button id="cancelWalk" class="secondary" aria-label="Cancel walk">✕</button></div>
-        <div class="row tight"><button id="replan" class="secondary">↻ New route from here</button></div>
+        ${S.walk.free ? "" : `<div class="row tight"><button id="replan" class="secondary">↻ New route from here</button></div>`}
         ${S.walk.sim ? `<div class="row tight"><button id="simSpeed" class="secondary">⏩ ${S.walk.sim.speed}×</button>
           <button id="simPause" class="secondary">⏸ Stop</button><button id="simDetour" class="secondary">↪ Detour</button>
           <button id="simLose" class="secondary">📶 No GPS</button></div>` : ""}`;
       $("finish").onclick = finishWalk;
-      $("replan").onclick = replanWalk;
+      if (!S.walk.free) $("replan").onclick = replanWalk;
       $("nextLine").onclick = toggleFold;
       if (S.walk.sim) simControls();
       else $("pinHere").onclick = async () => {
@@ -259,7 +260,8 @@ function render() {
     const w = S.walk;
     const next = nextTurn();
     const mins = Math.floor(((w.sim ? w.sim.clock : Date.now()) - w.started) / 60000);
-    if (!w.begun) $("nextLine").innerHTML = `Walk to the start: <b>S</b> on the map`;
+    if (w.free) $("nextLine").textContent = "Walking without a route";
+    else if (!w.begun) $("nextLine").innerHTML = `Walk to the start: <b>S</b> on the map`;
     else $("nextLine").innerHTML = next ? `<b>${next.n}</b><span class="dir">${Planner.turnGlyph(next.dir)}</span>`
       + `<span class="dist">${distWords(next)}</span> ${next.text}${next.then ? ` <span class="then">then ${Planner.turnGlyph(next.then.dir)}</span>` : ""}`
       : "Last stretch: head home";
@@ -271,7 +273,7 @@ function render() {
     const left = [...e.planned].filter((id) => !e.edges.has(id) && !S.g.edges[id].blocked).length;
     sheet.innerHTML = `
       <h2>${e.walk ? `Fix ${walkDate(e.walk)}` : "Check the route"}: ${km(m)}</h2>
-      ${gpsNote(e.gps)}
+      ${e.free ? `<p class="small">${e.edges.size ? "Streets found from GPS. Add any it missed." : "GPS found no streets. Tap the ones you walked."}</p>` : gpsNote(e.gps)}
       <p class="small">${e.tool === "block" ? "Tap a street that can't be walked (private, closed). It gets crosses and is never planned again; tap again to undo."
         : "White = will be saved as walked. Tap a street to add or remove it."}${left && e.tool !== "block" ? ` ${left} planned street${left === 1 ? " was" : "s were"} left out (dotted): if one can't be walked at all, mark it.` : ""}</p>
       <div class="row tight"><button id="toolWalked" class="${e.tool === "block" ? "secondary" : ""}">${e.tool === "block" ? "" : "✓ "}Tap = walked</button>
@@ -345,7 +347,8 @@ function render() {
       <div class="row">${HEAT_RANGES.map(([key, label]) => `<button id="heat-${key}" class="${heatRange() === key ? "" : "secondary"}">${heatRange() === key ? "✓ " : ""}${label}</button>`).join("")}</div>
       <p>${n} walk${n === 1 ? "" : "s"}. Side streets walked within ${COVER_M / 1000} km of home: ${Math.round(c.share * 100)}% (${km(c.done)} of ${km(c.total)}).</p>
       <p class="small">Brighter and thicker = walked more often. Tonight's map shows the same range; plans still use every walk.</p>
-      <div class="row"><button id="heatDone" class="secondary">← Tonight's route</button></div>`;
+      <div class="row tight"><button id="startFree">▶ Start without a route</button><button id="heatDone" class="secondary">← Tonight's route</button></div>`;
+    $("startFree").onclick = () => startWalk(null, false, true);
     for (const [key] of HEAT_RANGES) $(`heat-${key}`).onclick = () => setHeatRange(key);
     $("foldBtn").onclick = toggleFold;
     $("heatDone").onclick = () => toPlan(false);
@@ -397,6 +400,7 @@ function planPoints() {
 
 function toPlan(fresh) {
   S.mode = "plan";
+  if (!S.plan && !fresh) restorePlan();           // put aside for a walk without a route
   const midWalk = S.plan && S.plan.at;            // planned again on a walk that was dropped: no loop to start from home
   if (fresh || midWalk || (S.meta.plan && S.meta.plan.midWalk) || planBlocked() || !S.plan) { S.avoid = []; makePlan(false); }   // a loop through a street marked since is no use
   render();
@@ -408,12 +412,14 @@ let watchId = null, wake = null, tick = null;
 async function keepAwake() {
   try { if ("wakeLock" in navigator) wake = await navigator.wakeLock.request("screen"); } catch { wake = null; }
 }
-function startWalk(resume, sim) {
+// free: a walk without a route. S.plan is empty until it ends; tonight's loop stays saved in S.meta.plan.
+function startWalk(resume, sim, free = !!(resume && resume.free)) {
   if (!resume) { startCompass(); unlockAudio(); }   // from the Start tap; a resumed walk gets them from ◎ Centre
   const started = resume ? resume.started : Date.now(), track = resume ? resume.track || [] : [];
   const at = (resume && resume.at) || { step: 0, m: 0 };      // a re-planned walk goes on from its new part
   const totalM = (resume && resume.totalM) || (S.plan ? S.plan.length : targetM());        // sets when to be home
-  S.walk = { started, track, status: "starting…", progress: at.step, into: at.m, on: false, totalM, begun: !gated() || !!(resume && resume.begun), sim: sim ? newSim(started) : null };
+  if (free) S.plan = null;
+  S.walk = { started, track, free, status: "starting…", progress: at.step, into: at.m, on: false, totalM, begun: free || !gated() || !!(resume && resume.begun), sim: sim ? newSim(started) : null };
   S.mode = "walk";
   map.follow = true;
   if (sim) {                         // simulated: fixes come from a timer, and nothing is kept for a resume
@@ -421,7 +427,7 @@ function startWalk(resume, sim) {
     render();
     return;
   }
-  S.meta.walk = { day: todayKey(), started, track, totalM, at, begun: S.walk.begun };
+  S.meta.walk = { day: todayKey(), started, track, totalM, at, begun: S.walk.begun, free };
   keepAwake();
   if (navigator.geolocation) {
     watchId = navigator.geolocation.watchPosition(onFix, (e) => { S.walk.status = "unavailable (" + (e.message || e.code) + ")"; render(); },
@@ -698,15 +704,15 @@ function stopWalk(keepTrack) {
   if (!keepTrack) { S.walk = null; toPlan(false); }
 }
 function finishWalk() {
-  const track = S.walk.track, sim = !!S.walk.sim;
+  const track = S.walk.track, sim = !!S.walk.sim, free = S.walk.free;
   stopWalk(true);
   // Pre-fill the check screen from GPS: detours added, skipped streets dropped (the plan as is without usable fixes).
   const pts = track.map(([t, lat, lon, acc]) => [t, ...toLocal(lat, lon), acc]);
-  const m = Planner.matchTrack(S.g, pts, S.plan.steps.map((s) => s.e));
+  const m = Planner.matchTrack(S.g, pts, free ? [] : S.plan.steps.map((s) => s.e));
   for (const id of [...m.edges]) if (S.g.edges[id].inside) m.edges.delete(id);       // the way to the entrance isn't part of the walk
   m.added = m.added.filter((id) => !S.g.edges[id].inside);
   startEdit(m.edges, track, m.matched ? { added: m.added.length, dropped: m.dropped.length } : null);
-  S.edit.sim = sim;
+  Object.assign(S.edit, { sim, free });
   render();
 }
 
@@ -753,6 +759,7 @@ async function saveEdit() {
     toPlan(false);
     return;
   }
+  if (S.edit.free && !S.edit.edges.size) return toast("Tap the streets you walked first");
   const now = new Date().toISOString(), keys = (ids) => [...ids].map((id) => S.g.edges[id].key);
   if (S.edit.walk) {                 // a saved walk, fixed
     S.hist.sel = await saveFixed();
@@ -874,11 +881,11 @@ function load() {
   S.mode = "plan";
   S.avoid = [];                        // street ids of the previous map file
   spotUndo = null;
-  if (!restorePlan()) makePlan(false);
+  const w = S.meta.walk, going = w && w.day === todayKey();
+  if (!(going && w.free) && !restorePlan()) makePlan(false);
   render();
   map.fitPoints(planPoints());
-  const w = S.meta.walk;
-  if (w && w.day === todayKey() && S.plan) {
+  if (going && (S.plan || w.free)) {
     toast("A walk was in progress: continuing it");
     startWalk(w);
   }

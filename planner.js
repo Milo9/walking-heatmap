@@ -698,6 +698,23 @@
     return out.sort((p, q) => p[0] - q[0]).map((p) => p[1]);
   }
 
+  // A walk without a plan has nothing to fill its holes (short streets, a pause in the GPS): where two streets walked one after
+  // the other don't meet, the shortest way between them was walked, if it is hardly longer than the straight line.
+  function bridge(g, visits, edges) {
+    for (let i = 1; i < visits.length; i++) {
+      const a = g.edges[visits[i - 1].id], b = g.edges[visits[i].id];
+      if ([a.a, a.b].some((n) => n === b.a || n === b.b)) continue;
+      const [px, py] = visits[i - 1].to, [qx, qy] = visits[i].from;
+      let best = null;
+      for (const n of [a.a, a.b]) for (const m of [b.a, b.b]) {
+        const way = shortest(g, n, m, (id) => g.edges[id].m);
+        const len = way ? way.reduce((sum, s) => sum + g.edges[s.e].m, 0) : Infinity;
+        if (!best || len < best.len) best = { way, len };
+      }
+      if (best.way && best.len <= 1.3 * Math.hypot(qx - px, qy - py) + 40) for (const s of best.way) edges.add(s.e);
+    }
+  }
+
   // Which streets a GPS track walked, starting from the planned ones.
   // pts: [[t, x, y, acc]] in local metres. Each step between usable fixes is credited to the nearest edge, as the
   // stretch of that edge it spans (so standing still at a corner covers almost nothing). An off-route edge is added
@@ -716,6 +733,7 @@
     const [hx, hy] = g.nodes[g.home];
     const gaps = [[hx, hy, kept[0][1], kept[0][2]]];
     const spans = new Map();                          // edge id → [[s0, s1], ...]
+    const visits = [];                                // streets in the order walked: { id, from, to } (places it was first and last matched)
     for (let i = 1; i < kept.length; i++) {
       const [, x0, y0] = kept[i - 1], [, x1, y1] = kept[i];
       if (Math.hypot(x1 - x0, y1 - y0) > GAP_M) { gaps.push([x0, y0, x1, y1]); continue; }
@@ -728,6 +746,8 @@
       const s0 = project(best.e, x0, y0).s, s1 = project(best.e, x1, y1).s;
       if (!spans.has(best.e.id)) spans.set(best.e.id, []);
       spans.get(best.e.id).push([Math.min(s0, s1), Math.max(s0, s1)]);
+      const v = visits[visits.length - 1];
+      if (v && v.id === best.e.id) v.to = [x1, y1]; else visits.push({ id: best.e.id, from: [x0, y0], to: [x1, y1] });
     }
     const last = kept[kept.length - 1];
     gaps.push([last[1], last[2], hx, hy]);
@@ -754,6 +774,7 @@
     for (const id of spans.keys()) {
       if (!plannedSet.has(id) && g.edges[id].m >= KEEP_SHORT_M && covered(id) >= MATCH_SHARE) { edges.add(id); added.push(id); }
     }
+    if (!plannedSet.size) bridge(g, visits.filter((v) => edges.has(v.id)), edges);
     // Short edges are judged by their neighbours, not by GPS jitter: fill one that joins walked streets where the track passed over it.
     const touches = (n, self) => g.adj[n].some(([, id]) => id !== self && edges.has(id));
     for (const e of g.edges) {
