@@ -325,12 +325,22 @@
       if (this.plan) {                     // tonight: white casing, dark dashes inside
         // While walking, the part already walked dims to a thin faint line and passed turns go.
         const k = this.done ? this.done.step : -1, behind = [], ahead = [];
+        const lastStep = this.plan.steps.length - 1, endM = this.plan.endM;      // a way to a display stops beside it, not at the corner after it
+        const upTo = (s, from) => {
+          const rest = from ? Planner.cutStep(g, s, from)[1] : Planner.stepPoints(g, s);
+          if (endM === undefined || s !== this.plan.steps[lastStep]) return rest.flat();
+          const out = [rest[0]];
+          for (let i = 1, left = endM - from; i < rest.length && left > 0; i++) {
+            const [ax, ay] = rest[i - 1], [bx, by] = rest[i], len = Math.hypot(bx - ax, by - ay) || 1, t = Math.min(1, left / len);
+            out.push([ax + t * (bx - ax), ay + t * (by - ay)]); left -= len;
+          }
+          return out.flat();
+        };
         this.plan.steps.forEach((s, i) => {
           if (i < k) behind.push(this.g.edges[s.e].xy);
           else if (i === k) {
-            const [b, a] = Planner.cutStep(g, s, this.done.m);
-            behind.push(b.flat()); ahead.push(a.flat());
-          } else ahead.push(g.edges[s.e].xy);
+            behind.push(Planner.cutStep(g, s, this.done.m)[0].flat()); ahead.push(upTo(s, this.done.m));
+          } else ahead.push(upTo(s, 0));
         });
         ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 2.5 * zoom;
         ctx.beginPath();                   // one stroke, so joints don't show as brighter dots

@@ -183,7 +183,7 @@ function render() {
   $("legend").hidden = !S.g;
   $("legend").classList.toggle("folded", !!S.meta.keyFolded);
   $("lgRange").textContent = heatRange() === "all" ? "" : ` · ${heatRange()} days`;
-  $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : S.mode === "walk" && S.walk.free ? "way home" : "tonight";
+  $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : S.mode === "walk" && S.walk.free ? (S.walk.goTo ? "to the display" : "way home") : "tonight";
   $("lgHeat").textContent = `walked (brighter = more)${heatRange() === "all" ? "" : `, last ${heatRange()} days`}`;
   $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "gates" || S.mode === "blocked" || S.mode === "heat" || (S.mode === "history" && !picked)
     || (S.mode === "walk" && S.walk.free && !S.plan);
@@ -260,13 +260,15 @@ function render() {
     const w = S.walk;
     const next = nextTurn();
     const mins = Math.floor(((w.sim ? w.sim.clock : Date.now()) - w.started) / 60000);
-    if (w.free && !S.plan) $("nextLine").textContent = "Walking without a route";
+    const goal = w.goTo && target(), left = goal && S.plan && w.on ? Planner.metresLeft(S.g, S.plan, { step: w.progress, m: w.into }) : null;
+    if (w.free && !S.plan) $("nextLine").textContent = goal ? `Finding the way to ★ ${pinTitle(goal)}…` : w.reached ? `You're at ★ ${w.reached}` : "Walking without a route";
+    else if (goal && !next) $("nextLine").textContent = `★ ${pinTitle(goal)}${left === null ? "" : `: ${Math.round(left / 10) * 10} m ahead`}`;
     else if (!w.begun) $("nextLine").innerHTML = `Walk to the start: <b>S</b> on the map`;
     else $("nextLine").innerHTML = next ? `<b>${next.n}</b><span class="dir">${Planner.turnGlyph(next.dir)}</span>`
       + `<span class="dist">${distWords(next)}</span> ${next.text}${next.then ? ` <span class="then">then ${Planner.turnGlyph(next.then.dir)}</span>` : ""}`
       : "Last stretch: head home";
     if (w.begun) turnCue(next);
-    $("walkInfo").textContent = `${w.sim ? "Simulated · " : ""}${mins} min walking · GPS ${w.status}${w.begun ? "" : " · Went another way? Tap ↻ once you're out"}`;
+    $("walkInfo").textContent = `${w.sim ? "Simulated · " : ""}${mins} min walking · GPS ${w.status}${w.begun ? "" : " · Went another way? Tap ↻ once you're out"}${goal && next && left !== null ? ` · ${left < 1000 ? `${Math.round(left / 10) * 10} m` : km(left)} to ★ ${pinTitle(goal)}` : ""}`;
   } else if (S.mode === "edit") {
     const e = S.edit;
     const m = [...e.edges].reduce((sum, id) => sum + S.g.edges[id].m, 0);
@@ -309,7 +311,7 @@ function render() {
   } else if (S.mode === "pins") {
     const n = livePins().length;
     sheet.innerHTML = `<h2>★ Display pins: ${n}</h2>
-      <p class="small">Tap the map to pin a great display. Tap a ★ to name or remove it.</p>
+      <p class="small">Tap the map to pin a great display. Tap a ★ to go there, name it or remove it.</p>
       <div class="row"><button id="pinsDone">✓ Done</button></div>`;
     $("pinsDone").onclick = () => toPlan(false);
   } else if (S.mode === "history") {
@@ -430,7 +432,8 @@ function startWalk(resume, sim, free = !!(resume && resume.free)) {
     render();
     return;
   }
-  S.meta.walk = { day: todayKey(), started, track, totalM, at, begun: S.walk.begun, free, way: (resume && resume.way) || null };
+  S.meta.walk = { day: todayKey(), started, track, totalM, at, begun: S.walk.begun, free, way: (resume && resume.way) || null, goTo: (resume && resume.goTo) || null };
+  Object.assign(S.walk, { goTo: S.meta.walk.goTo, tries: 0, lost: 0 });      // the way there is found again from the first good fix
   keepAwake();
   if (navigator.geolocation) {
     watchId = navigator.geolocation.watchPosition(onFix, (e) => { S.walk.status = "unavailable (" + (e.message || e.code) + ")"; render(); },
@@ -452,6 +455,8 @@ function addFix(p) {
   const [x, y] = toLocal(p.coords.latitude, p.coords.longitude);
   map.pos = { x, y, acc: p.coords.accuracy };
   trackProgress();
+  if (w.goTo) towardsPin(p.coords.accuracy);
+  else if (w.reached && Math.hypot(w.reachedAt[0] - x, w.reachedAt[1] - y) > 60) w.reached = null;
   const { heading, speed } = p.coords;   // GPS course while moving, when the compass is off or quiet
   if (heading != null && !isNaN(heading) && speed > 0.6 && !(S.compassAt > Date.now() - 3000)) setHeading(heading);
   w.status = `±${Math.round(p.coords.accuracy)} m`;
@@ -465,6 +470,53 @@ function trail() {
   for (let i = pts.length - 1; i >= 0 && !before; i--) if (Math.hypot(pts[i][1] - x, pts[i][2] - y) >= 20) before = [pts[i][1], pts[i][2]];
   return { pts, before, x, y };
 }
+// "Go there" on a display: the shortest way from where the walker is, on a walk without a route (one is started, or the walk
+// under way gives its route up; GPS finds its streets at the end, as on any walk without a route).
+const pinTitle = (p) => Store.pinName(p) || "the display";
+const target = () => livePins().find((p) => p.id === S.walk.goTo);
+function goToPin(id) {
+  if (S.walk && !S.walk.free && !confirm("Leave tonight's route and go to this display?")) return;
+  if (!S.walk) startWalk(null, false, true);
+  const w = S.walk;
+  Object.assign(w, { goTo: id, free: true, begun: true, reached: null, tries: 0, lost: 0, rough: false, on: false });
+  S.plan = null;
+  Object.assign(S.meta.walk, { goTo: id, free: true, begun: true, way: null, at: { step: 0, m: 0 } });
+  saveMeta();
+  map.follow = true;
+  $("sheet").dataset.mode = "";          // its buttons are those of a walk without a route
+  if (map.pos) { centreOnMe(); towardsPin(map.pos.acc); }
+  render();
+}
+function endGoTo() { S.walk.goTo = null; S.meta.walk.goTo = null; saveMeta(); }
+const ARRIVED_M = 25;
+function towardsPin(acc) {               // at every fix: the way there once the place is known well enough, then whether they're there
+  const w = S.walk, pin = target(), { x, y } = map.pos;
+  if (!pin) { S.plan = null; return endGoTo(); }       // removed on the way
+  const [px, py] = pinLocal(pin);
+  if (acc > 35 && (S.plan || ++w.tries < 5)) return;
+  const left = S.plan && w.on ? Planner.metresLeft(S.g, S.plan, { step: w.progress, m: w.into }) : Infinity;
+  if (Math.hypot(px - x, py - y) <= ARRIVED_M || left <= 10) {
+    S.plan = null;
+    w.reached = pinTitle(pin); w.reachedAt = [x, y];
+    endGoTo();
+    chime();
+    return toast(`★ You're at ${pinTitle(pin)}`);
+  }
+  // Found again when the first place was vague, or after some fixes off the way.
+  w.lost = w.on ? 0 : w.lost + 1;
+  const again = !!S.plan;
+  if (again && !w.rough && w.lost < 5) return;
+  const { before } = trail(), p = Planner.wayTo(S.g, { x, y, before }, [px, py]);
+  w.lost = 0; w.rough = acc > 35;
+  if (!p && again) return;
+  if (!p) { endGoTo(); return toast("✕ No way there found from here"); }
+  S.plan = p;
+  w.progress = 0; w.into = p.at.m; w.cued = null;
+  trackProgress();
+  if (again) return;
+  const back = before && p.steps[0].from !== Planner.standing(S.g, x, y, before).from;
+  toast(`${back ? "↶ Turn around. " : ""}★ About ${Math.max(1, Math.round(p.leftM / Planner.PACE_MPS / 60))} min to ${pinTitle(pin)}`);
+}
 // On a walk without a route: close to the shortest way home, past the most houses not passed before. Another tap starts again from here.
 function wayHome() {
   const w = S.walk;
@@ -476,7 +528,8 @@ function wayHome() {
   S.plan = p;
   w.progress = p.at.step; w.into = p.at.m;
   w.cued = null;                         // turn numbers start over
-  Object.assign(S.meta.walk, { way: { start: p.steps[0].from, keys: savedSteps() }, at: p.at, track: w.track });
+  w.goTo = w.reached = null;
+  Object.assign(S.meta.walk, { goTo: null, way: { start: p.steps[0].from, keys: savedSteps() }, at: p.at, track: w.track });
   saveMeta();
   trackProgress();
   render();
@@ -612,6 +665,7 @@ function gateMarks() {
   if (S.mode === "gates") return S.g.gates.map((n) => [...S.g.nodes[n], ""]);
   if ((S.mode !== "plan" && S.mode !== "walk") || !S.plan) return [];
   const s = S.plan.steps[0].from, e = S.plan.steps[S.plan.steps.length - 1].to;
+  if (S.walk && S.walk.goTo) return [];
   if (S.walk && S.walk.free) return [[...S.g.nodes[e], "E"]];        // the way home starts in the street
   return s === e ? [[...S.g.nodes[s], "S/E"]] : [[...S.g.nodes[e], "E"], [...S.g.nodes[s], "S"]];
 }
@@ -773,6 +827,10 @@ async function onMapTap(x, y) {
   }
   if (S.mode === "plan") return tapSpot(x, y);
   if (S.mode === "gates") return tapGate(x, y);
+  if (S.mode === "walk") {               // a display on the way: go there, or name it
+    const hit = !S.walk.sim && pinAt(x, y, 20 / map.view.scale);
+    return hit ? nameBox(hit, false) : undefined;
+  }
   if (S.mode === "pins") {
     const hit = pinAt(x, y, 20 / map.view.scale);
     if (hit) return nameBox(hit, false);

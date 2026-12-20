@@ -548,6 +548,36 @@
       at: { step: 0, m: best.m }, leftM: best.leftM, unseen: best.unseen, shortestM: least.leftM, shortestUnseen: least.unseen };
   }
 
+  // The shortest way from (x, y) to a place beside a street (a display). Lanes inside the entrances may be used: walks start there.
+  // The last step is the street the place is on, whole; endM says how far along it the place is. null: no way there.
+  function wayTo(g, o, [tx, ty]) {
+    const here = standing(g, o.x, o.y, o.before), hl = g.edges[here.e].m, frac = (p) => p.s / (p.len || 1);
+    let last = null;
+    for (const e of g.edges) { const p = project(e, tx, ty); if (!e.blocked && (!last || p.d < last.p.d)) last = { e, p }; }
+    if (!last) return null;
+    const { e } = last, L = e.m, s = frac(last.p) * L;
+    const starts = [{ step: { e: here.e, from: here.from, to: here.to }, m: here.m }, { step: { e: here.e, from: here.to, to: here.from }, m: hl - here.m }];
+    const ends = [{ step: { e: e.id, from: e.a, to: e.b }, m: s }, { step: { e: e.id, from: e.b, to: e.a }, m: L - s }];
+    const search = (closed) => {             // closed: what a street marked as not walkable costs
+      let best = null;
+      const keep = (steps, m, endM, leftM) => { if (!best || leftM < best.leftM) best = { steps, at: { step: 0, m }, endM, leftM }; };
+      for (const a of starts) for (const b of ends) {
+        if (a.step.e === b.step.e) { if (a.step.from === b.step.from && b.m >= a.m) keep([a.step], a.m, b.m, b.m - a.m); continue; }
+        const mid = shortest(g, a.step.to, b.step.from, (id) => g.edges[id].m * (g.edges[id].blocked ? closed : 1));
+        if (mid) keep([a.step, ...mid, b.step], a.m, b.m, hl - a.m + mid.reduce((sum, x) => sum + g.edges[x.e].m, 0) + b.m);
+      }
+      return best;
+    };
+    const way = search(Infinity) || search(5);
+    if (!way) return null;                   // turns on the lanes inside the entrances are left out: the walker knows those
+    return { ...way, turns: turns(g, way.steps).filter((t) => !g.edges[way.steps[t.step].e].inside).map((t, i) => ({ ...t, n: i + 1 })) };
+  }
+  // Metres left to the end of such a way, from a place on it.
+  function metresLeft(g, way, at) {
+    const last = way.steps.length - 1;
+    return at.step >= last ? Math.max(0, way.endM - at.m) : routeMetresTo(g, way.steps, at.step, at.m, last) + way.endM;
+  }
+
   function finish(g, c) {
     return {
       steps: c.steps, length: c.length, score: c.score, newM: c.newM, houses: c.houses,
@@ -1003,7 +1033,7 @@
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setGates, setBlocked, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, replan, wayHome, reversed, standing, onEdge, turns, stepPoints, chainSteps, chainFrom, cutStep, follow, scoreRoute,
+  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setGates, setBlocked, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, replan, wayHome, wayTo, metresLeft, reversed, standing, onEdge, turns, stepPoints, chainSteps, chainFrom, cutStep, follow, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng,
     metresFor, minutesFor, stepLength, LENGTH_MIN, LENGTH_MAX, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

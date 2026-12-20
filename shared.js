@@ -8,7 +8,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 53;   // kept equal to version.json by ship
+const BUILD = 54;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -78,6 +78,10 @@ function nameBox(pin, fresh) {
   input.value = was;
   $("pinForm").onsubmit = (e) => { e.preventDefault(); if (settled()) box.close(); };
   $("pinRemove").onclick = () => { if (settled()) { removed = true; box.close(); } };
+  if ($("pinGo")) {                    // the phone page: not for one just pinned, that is where they stand
+    $("pinGoRow").hidden = fresh || !!(S.walk && S.walk.sim);
+    $("pinGo").onclick = () => { if (settled()) { box.close(); goToPin(pin.id); } };     // inside the tap: a phone asks for the compass only then
+  }
   box.onclick = (e) => { if (!S.viewer && e.target === box && settled()) box.close(); };
   box.onclose = async () => {
     if (box.open) return;              // the late event of a box that gave way to this one
