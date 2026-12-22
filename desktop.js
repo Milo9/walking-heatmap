@@ -79,7 +79,7 @@ function render() {
   $("trouble").textContent = S.syncTrouble ? `⚠ Sync failed. ${S.syncTrouble}` : "";
   $("syncBtn").disabled = $("importBtn").disabled = editing;
   $("tabs").hidden = !ready || editing;
-  $("tabs").innerHTML = [["walks", `Walks (${liveWalks().length})`], ["pins", `★ Displays (${livePins().length})`], ["blocked", `✕ Can't walk (${map.blocked.size})`]]
+  $("tabs").innerHTML = [["walks", `Walks (${liveWalks().length})`], ["pins", `★ Displays (${shownPins().length})`], ["blocked", `✕ Can't walk (${map.blocked.size})`]]
     .map(([k, name]) => `<button data-tab="${k}" aria-pressed="${k === tab}">${name}</button>`).join("");
 
   const side = $("side"), list = side.querySelector(".list"), top = list ? list.scrollTop : 0, was = side.dataset.shows;
@@ -182,11 +182,12 @@ function editChanged() {
 }
 
 function sidePins(side) {
-  const pins = [...livePins()].reverse();
-  side.innerHTML = `<p>Click the map to pin a display. Click a ★, or its ✎ here, to name, move or remove it. <b>Ctrl + Z</b> takes a move back.</p><ul class="list"></ul>`;
+  const pins = [...shownPins()].reverse();
+  side.innerHTML = `<p>Click the map to pin a display. Click a ★, or its ✎ here, to name, move or remove it. <b>Ctrl + Z</b> takes a move back.</p>${seasonRow()}<ul class="list"></ul>`;
+  wireSeason(side);
   for (const p of pins) {
     const li = document.createElement("li"), go = document.createElement("button"), name = document.createElement("span"), day = document.createElement("span"), edit = document.createElement("button");
-    name.textContent = `★ ${Store.pinName(p) || "No name"}`;
+    name.textContent = `${oldPin(p) ? "☆" : "★"} ${Store.pinName(p) || "No name"}`;
     day.textContent = p.date ? new Date(p.date).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
     go.append(name, day); go.title = "Show on the map"; go.dataset.key = `g-${p.id}`;
     go.onclick = () => map.fitRadius(250, ...pinLocal(p));
@@ -207,7 +208,7 @@ function sideBlocked(side) {
 // ---------- changing streets ----------
 // tapStreet() and onPaint() work for the edit and can't-walk screens, told apart by S.mode.
 const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
-const keep = () => undo.push({ edges: S.edit ? new Set(S.edit.edges) : null, blocked: new Set(map.blocked), merges: S.merges });
+const noteUndo = () => undo.push({ edges: S.edit ? new Set(S.edit.edges) : null, blocked: new Set(map.blocked), merges: S.merges });
 async function undoStep() {
   if (tab === "pins") {
     let was;                                 // a display removed since is passed over
@@ -227,7 +228,7 @@ async function undoStep() {
 }
 async function onMapTap(x, y) {
   if (!S.g) return;
-  if (S.mode === "edit" || S.mode === "blocked") { keep(); return tapStreet(x, y); }
+  if (S.mode === "edit" || S.mode === "blocked") { noteUndo(); return tapStreet(x, y); }
   if (tab !== "pins") return;
   const hit = pinAt(x, y, 20 / map.view.scale);
   if (hit) return hit.id === S.pinOpen ? undefined : nameBox(hit, false);
@@ -248,7 +249,7 @@ function grabPin(x, y) {
     move(dx, dy) {
       to = [px + dx, py + dy];
       showPins();
-      const i = livePins().findIndex((p) => p.id === pin.id);
+      const i = shownPins().findIndex((p) => p.id === pin.id);
       if (i >= 0) map.pins[i].splice(0, 2, ...to);
       map.requestDraw();
     },
@@ -294,7 +295,7 @@ function load() {
 }
 async function main() {
   map = new MapView($("map"), onMapTap);
-  map.onPaint = (x, y, first) => { if (S.mode !== "edit" && S.mode !== "blocked") return; if (first) keep(); return onPaint(x, y, first); };
+  map.onPaint = (x, y, first) => { if (S.mode !== "edit" && S.mode !== "blocked") return; if (first) noteUndo(); return onPaint(x, y, first); };
   map.onGrab = grabPin;
   $("map").addEventListener("pointermove", (e) => {      // the star being edited shows that it can be moved
     if (!e.buttons) $("map").classList.toggle("over", !!S.g && !!grabPin(...map.toWorld(e.offsetX, e.offsetY)));

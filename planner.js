@@ -31,33 +31,46 @@
       return { id: i, key, a: e[0], b: e[1], m: e[2], cls: e[3], houses: e[4], name: seed.names[e[5]] || "", xy: e[6] };
     });
     const keyIndex = new Map(edges.map((e) => [e.key, e.id]));
-    const g = { nodes, edges, adj, home: seed.home, gates: [seed.home], dist: null, names: seed.names, keyIndex };
+    // home, gates: where tonight's walk starts and ends; homeNode, homeGates: the real home and its entrances (see setStart).
+    const g = { nodes, edges, adj, home: seed.home, gates: [seed.home], homeNode: seed.home, homeGates: [seed.home], avoided: new Set(),
+      dist: null, names: seed.names, keyIndex };
     setHome(g, seed.home);
     return g;
   }
 
   // Move home to a node: distances from home and the "near home" streets follow.
   function setHome(g, node) {
-    g.home = node;
-    g.gates = [node];
+    g.homeNode = node;
+    g.homeGates = [node];
     const [hx, hy] = g.nodes[node];
     g.dist = g.nodes.map(([x, y]) => Math.hypot(x - hx, y - hy));
-    g.edges.forEach((e) => { e.nearHome = g.dist[e.a] <= NEAR_HOME_M && g.dist[e.b] <= NEAR_HOME_M; });
+    setStart(g, null);
     closeOff(g);
+  }
+
+  // A walk that starts and ends somewhere else (a parked car): `node` stands in for home in every plan, and the streets
+  // around it are the ones that may repeat. Home itself, its entrances and the distances from it stay. null: from home again.
+  function setStart(g, node) {
+    const away = node !== null && node !== undefined;
+    g.home = away ? node : g.homeNode;
+    g.gates = away ? [node] : g.homeGates;
+    const [x, y] = g.nodes[g.home], near = (n) => Math.hypot(g.nodes[n][0] - x, g.nodes[n][1] - y) <= NEAR_HOME_M;
+    g.edges.forEach((e) => { e.nearHome = near(e.a) && near(e.b); });
   }
 
   // Entrances: the corners where every walk starts and ends (any of them, not always the same one), for a home with few
   // ways out. The streets between home and them stay out of every route. None: walks start and end at home.
   // Returns whether the corners close home off; if not (another way out, or too large a piece), only start and end follow.
   function setGates(g, nodes) {
-    g.gates = nodes.length ? [...new Set(nodes)] : [g.home];
+    g.homeGates = nodes.length ? [...new Set(nodes)] : [g.homeNode];
+    setStart(g, null);
     return closeOff(g);
   }
   const INSIDE_MAX = 60;        // corners: more than this around home is a neighbourhood, not a driveway or a complex
-  function closeOff(g) {        // sets e.off (no route uses it): marked as not walkable, or inside the entrances
-    g.edges.forEach((e) => { e.inside = false; e.off = !!e.blocked; });
-    if (g.gates.includes(g.home)) return false;
-    const gates = new Set(g.gates), seen = new Set([g.home]), queue = [g.home], inside = [];
+  function closeOff(g) {        // sets e.off (no route uses it): marked as not walkable, avoided tonight, or inside the entrances
+    g.edges.forEach((e) => { e.inside = false; e.off = !!e.blocked || g.avoided.has(e.id); });
+    if (g.homeGates.includes(g.homeNode)) return false;
+    const gates = new Set(g.homeGates), seen = new Set([g.homeNode]), queue = [g.homeNode], inside = [];
     while (queue.length) {
       for (const [m, id] of g.adj[queue.pop()]) {
         if (g.edges[id].blocked) continue;
@@ -77,6 +90,8 @@
     for (const id of ids) if (g.edges[id]) g.edges[id].blocked = true;
     closeOff(g);
   }
+  // Streets to keep off tonight only: no route uses them, but they stay part of the map, its coverage and what GPS may find.
+  function setAvoided(g, ids) { g.avoided = new Set(ids); closeOff(g); }
   const openEdges = (g, n, mark = "off") => g.adj[n].reduce((k, [, id]) => k + (g.edges[id][mark] ? 0 : 1), 0);
   const metresOf = (g) => (id) => (g.edges[id].off ? Infinity : g.edges[id].m);
 
@@ -1027,13 +1042,15 @@
 
   // Node nearest to a point (for pins).
   function nodeNear(g, x, y) { return nearestNode(g, x, y, false, 0, "blocked"); }
+  // The corner nearest to a place where a walk may start: on a street that routes use.
+  function startNear(g, x, y) { return nearestNode(g, x, y, false); }
 
   // Stored walks name edges by stable key; the planner works with this graph's edge ids.
   function walksToIds(g, walks) {
     return walks.map((w) => ({ ...w, edges: w.edges.map((k) => g.keyIndex.get(k)).filter((id) => id !== undefined) }));
   }
 
-  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setGates, setBlocked, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, replan, wayHome, wayTo, metresLeft, reversed, standing, onEdge, turns, stepPoints, chainSteps, chainFrom, cutStep, follow, scoreRoute,
+  const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setStart, setGates, setBlocked, setAvoided, startNear, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, replan, wayHome, wayTo, metresLeft, reversed, standing, onEdge, turns, stepPoints, chainSteps, chainFrom, cutStep, follow, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng,
     metresFor, minutesFor, stepLength, LENGTH_MIN, LENGTH_MAX, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

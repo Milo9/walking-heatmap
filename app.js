@@ -4,13 +4,55 @@
 // Entrances: corners where walks start and end instead of at home, kept as places (a new map file renumbers corners).
 const gateNodes = () => (S.meta.gates || []).map((p) => Planner.nodeNear(S.g, ...toLocal(p.lat, p.lon)));
 const gated = () => !S.g.gates.includes(S.g.home);
+// Things kept for one evening (the loop, spots, avoided streets, another start): good today, and for as long as the walk of
+// their evening isn't saved yet, also past midnight.
+const tonight = (o) => !!o && (o.day === todayKey() || (!!S.meta.walk && o.day === S.meta.walk.day));
+// Another start than home (where the car is parked): a corner tonight's walk starts from and comes back to.
+const away = () => S.g.home !== S.g.homeNode;
+const back = (home, start) => (away() ? start : home);      // words for where a walk ends
+const FAR_M = 300;                       // further than this from any street: not on this map
+// Puts tonight's start and avoided streets on the graph. Returns whether the start moved.
+function placeTonight() {
+  const was = S.g.home, a = S.meta.away;
+  Planner.setAvoided(S.g, avoidIds());
+  Planner.setStart(S.g, tonight(a) ? Planner.startNear(S.g, ...toLocal(a.lat, a.lon)) : null);
+  return S.g.home !== was;
+}
+async function setAway(x, y) {
+  const node = Planner.startNear(S.g, x, y);
+  if (node < 0 || Math.hypot(S.g.nodes[node][0] - x, S.g.nodes[node][1] - y) > FAR_M) return toast("✕ That is off this map's streets");
+  if (node === S.g.homeNode) return clearAway();
+  const [lat, lon] = toLatLon(...S.g.nodes[node]);
+  S.meta.away = { day: todayKey(), lat, lon };
+  delete S.meta.spots;                   // they were for a loop from the old start
+  toPlan(true);
+  await saveMeta();
+  toast(S.plan ? "⚑ Tonight's walk starts and ends there" : "✕ No loop found from there");
+}
+async function clearAway() {
+  delete S.meta.away;
+  delete S.meta.spots;
+  toPlan(true);
+  await saveMeta();
+  toast("⌂ Tonight's walk starts from home");
+}
+function awayHere() {
+  if (!navigator.geolocation) return toast("✕ Location is not available");
+  toast("… Finding where you are");
+  navigator.geolocation.getCurrentPosition((p) => {
+    if (S.mode !== "away") return;
+    if (p.coords.accuracy > 100) return toast("✕ Only a rough place so far. Try again, or tap the map");
+    setAway(...toLocal(p.coords.latitude, p.coords.longitude));
+  }, (e) => { if (S.mode === "away") toast(e.code === 1 ? "✕ Location is off. Tap the map instead" : "✕ No GPS yet. Try again, or tap the map"); },
+  { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+}
 const closedOff = () => S.g.edges.some((e) => e.inside);
 async function tapGate(x, y) {
   const list = S.meta.gates || [], nodes = gateNodes();
   const far = (n) => Math.hypot(S.g.nodes[n][0] - x, S.g.nodes[n][1] - y);
   const hit = nodes.findIndex((n) => far(n) <= 20 / map.view.scale);
   const node = Planner.nodeNear(S.g, x, y);
-  if (hit < 0 && node === S.g.home) return toast("That corner is home itself");
+  if (hit < 0 && node === S.g.homeNode) return toast("That corner is home itself");
   if (hit < 0 && list.length >= 9) return toast("Nine is the most");
   const [lat, lon] = toLatLon(...S.g.nodes[node]);
   const next = hit < 0 ? [...list, { lat, lon }] : list.filter((_, i) => i !== hit);
@@ -19,6 +61,7 @@ async function tapGate(x, y) {
 async function setGates(list) {
   if (list.length) S.meta.gates = list; else delete S.meta.gates;
   Planner.setGates(S.g, gateNodes());
+  delete S.meta.away;
   delete S.meta.plan;                    // tonight's loop started somewhere else
   S.plan = null; S.avoid = []; spotUndo = null;
   render();
@@ -69,13 +112,57 @@ function makePlan(another) {
 // Spots tonight's walk must pass: tapped on the plan map, kept for today only, outside the plan (a new loop keeps them).
 // Each is a street (by key, so it survives a new map file) and where on it the tap was.
 let spotUndo = null;                     // the last spot added and the loop before it: taking it off brings that loop back
-const spots = () => (S.meta.spots && S.meta.spots.day === todayKey() ? S.meta.spots.list : []);
+const spots = () => (tonight(S.meta.spots) ? S.meta.spots.list : []);
 const spotIds = () => spots().map((p) => S.g.keyIndex.get(p.key)).filter((id) => id !== undefined && !S.g.edges[id].blocked);
 const setSpots = (list) => { if (list.length) S.meta.spots = { day: todayKey(), list }; else delete S.meta.spots; };
+// Streets tonight's loops keep off: held on the plan map, kept like the spots.
+const avoids = () => (tonight(S.meta.avoids) ? S.meta.avoids.list : []);
+const avoidIds = () => avoids().map((p) => S.g.keyIndex.get(p.key)).filter((id) => id !== undefined);
+function setAvoids(list) {
+  if (list.length) S.meta.avoids = { day: todayKey(), list }; else delete S.meta.avoids;
+  Planner.setAvoided(S.g, avoidIds());
+}
+const markAt = (list, x, y) => {         // the mark under a finger
+  const far = (p) => { const [px, py] = pinLocal(p); return Math.hypot(px - x, py - y); };
+  return list.filter((p) => far(p) <= 20 / map.view.scale).sort((p, q) => far(p) - far(q))[0];
+};
+async function dropAvoid(mark) {         // the loop stays: it is as good as it was
+  setAvoids(avoids().filter((p) => p !== mark));
+  render();
+  toast("⊘ That street may be used again");
+  await saveMeta();
+}
+async function holdStreet(x, y) {
+  if (S.plan && S.plan.visited) return toast("To keep off a street, tap ↻ New streets first");
+  const hit = markAt(avoids(), x, y);
+  if (hit) return dropAvoid(hit);
+  const id = Planner.edgesNear(S.g, x, y, 18 / map.view.scale).find((i) => !S.g.edges[i].off);
+  if (id === undefined) return toast("No street there to keep off: hold right on one");
+  const e = S.g.edges[id], [lat, lon] = toLatLon(...Planner.onEdge(S.g, id, x, y));
+  const was = { list: avoids(), spots: spots(), plan: S.plan, avoid: S.avoid, saved: S.meta.plan };
+  if (was.spots.some((p) => p.key === e.key)) setSpots(was.spots.filter((p) => p.key !== e.key));      // not both
+  setAvoids([...was.list, { key: e.key, lat, lon }]);
+  if (!S.plan || S.plan.edgeSet.has(id)) {
+    S.avoid = [];
+    makePlan(false);
+    if (!S.plan) {                       // the only way out
+      setAvoids(was.list); setSpots(was.spots);
+      S.plan = was.plan; S.avoid = was.avoid; S.meta.plan = was.saved;
+      render();
+      return toast("✕ There is no loop without that street");
+    }
+    map.fitPoints([...planPoints(), ...avoids().map(pinLocal)]);      // the mark stays in sight
+  }
+  spotUndo = null;
+  render();
+  toast(`⊘ Tonight's walk keeps off ${e.name ? `this block of ${e.name}` : "that street"}`);
+  await saveMeta();
+}
 async function tapSpot(x, y) {
   if (S.plan && S.plan.visited) return toast("To send the walk past a spot, tap ↻ New streets first");
-  const list = spots(), near = (p) => { const [px, py] = toLocal(p.lat, p.lon); return Math.hypot(px - x, py - y); };
-  const hit = list.filter((p) => near(p) <= 20 / map.view.scale).sort((p, q) => near(p) - near(q))[0];
+  const kept = markAt(avoids(), x, y);
+  if (kept && !markAt(spots(), x, y)) return dropAvoid(kept);
+  const list = spots(), hit = markAt(list, x, y);
   const before = S.plan, avoid = S.avoid;
   S.avoid = [];
   if (hit) {
@@ -88,7 +175,7 @@ async function tapSpot(x, y) {
     toast("◆ Spot removed");
   } else {
     const ids = Planner.edgesNear(S.g, x, y, 18 / map.view.scale), id = ids.find((i) => !S.g.edges[i].off);
-    if (id === undefined) { S.avoid = avoid; return toast(ids.length && S.g.edges[ids[0]].inside ? "That's inside your entrances: walks start past it" : ids.length ? "That street is marked ✕ can't walk here" : "No street there: tap on or next to one"); }
+    if (id === undefined) { S.avoid = avoid; return toast(ids.length && S.g.edges[ids[0]].inside ? "That's inside your entrances: walks start past it" : ids.length && !S.g.edges[ids[0]].blocked ? "You're keeping off that street tonight: tap its ⊘ to undo" : ids.length ? "That street is marked ✕ can't walk here" : "No street there: tap on or next to one"); }
     const e = S.g.edges[id], [lat, lon] = toLatLon(...Planner.onEdge(S.g, id, x, y));
     if (list.some((p) => p.key === e.key)) { S.avoid = avoid; return toast("That street already has a ◆ spot"); }
     setSpots([...list, { key: e.key, lat, lon }]);
@@ -108,25 +195,29 @@ async function tapSpot(x, y) {
   await saveMeta();
 }
 async function clearSpots() {
+  const n = avoids().length;
   setSpots([]);
+  setAvoids([]);
   S.avoid = [];
   makePlan(false);
   render();                              // before saving: a quick next tap must meet the map as it will stay
   map.fitPoints(planPoints());
   await saveMeta();
-  toast("◆ Spots cleared");
+  toast(n ? "✕ Marks cleared" : "◆ Spots cleared");
 }
-const CLEAR = `<button id="clearSpots" class="link">✕ Clear spots</button>`;
+const clearLink = () => `<button id="clearSpots" class="link">✕ Clear ${avoids().length ? "marks" : "spots"}</button>`;
+const AWAY_LINK = `<button id="clearAway" class="link">⌂ Start from home</button>`;
 function spotLine(p) {
-  const n = spotIds().length;
-  if (!n) return `Tap a street to send the walk past it${livePins().length ? ", or a ★ to go there" : ""}.`;
+  const n = spotIds().length, off = avoidIds().length;
+  if (!n && !off) return `Tap a street to walk past it, hold one to keep off it${shownPins().length ? ", or tap a ★ to go there" : ""}.`;
   const long = p.length > targetM() * 1.1 ? " Longer than usual, to get there." : "";
-  return `Passes your ${n === 1 ? "spot" : `${n} spots`}. Tap a ◆ to remove it.${long} ${CLEAR}`;
+  const does = [n ? `asses your ${n === 1 ? "spot" : `${n} spots`}` : "", off ? `eeps off ${off} street${off === 1 ? "" : "s"}` : ""];
+  return `${n ? `P${does[0]}${off ? `, k${does[1]}` : ""}` : `K${does[1]}`}. Tap a ${n && off ? "mark" : n ? "◆" : "⊘"} to remove it.${n ? long : ""} ${clearLink()}`;
 }
 
 function restorePlan() {
   const p = S.meta.plan;
-  if (!p || p.day !== todayKey() || (p.midWalk && !S.meta.walk)) return false;
+  if (!tonight(p) || (p.midWalk && !S.meta.walk)) return false;
   const steps = Planner.chainSteps(S.g, p.steps.map((s) => S.g.keyIndex.get(Array.isArray(s) ? s[0] : s)));   // older builds saved [key, from, to]
   if (!steps || (!S.meta.walk && steps.some((s) => S.g.edges[s.e].off))) return false;   // mid-walk, the route stays
   const walks = Planner.walksToIds(S.g, liveWalks());
@@ -139,7 +230,7 @@ function restorePlan() {
   }
   return true;
 }
-const pinNodes = () => livePins().map((p) => Planner.nodeNear(S.g, ...pinLocal(p)));
+const pinNodes = () => shownPins().map((p) => Planner.nodeNear(S.g, ...pinLocal(p)));
 
 // Lights tour through the pinned displays, padded with new streets when short; each "Longer" tap allows 25% more distance.
 function makeTour(longer) {
@@ -161,7 +252,7 @@ function render() {
   map.heat = heatMap(heatSince());     // the range picked in Heatmap applies on every screen
   map.plan = S.mode === "plan" || S.mode === "walk" ? S.plan : null;
   map.done = S.mode === "walk" && S.walk ? { step: S.walk.progress, m: S.walk.into } : null;
-  if (S.mode === "pins" || S.mode === "home" || S.mode === "gates" || S.mode === "blocked") map.plan = null;
+  const marking = ["pins", "home", "gates", "blocked", "away"].includes(S.mode);
   $("lgBlocked").hidden = !map.blocked.size;
   showUpBtn();
   const picked = S.mode === "history" && S.hist.sel ? histRows().find((r) => r.w.id === S.hist.sel) : null;
@@ -171,21 +262,23 @@ function render() {
   const plannedNow = S.mode === "edit" ? [...S.edit.planned] : picked ? plannedIds(picked.w) : [];
   map.skipped = new Set(walkedNow ? plannedNow.filter((id) => !walkedNow.has(id) && !S.g.edges[id].blocked) : []);
   $("lgSkipped").hidden = !map.skipped.size;
-  map.track = track.map((p) => toLocal(p[1], p[2]));
+  map.track = trackLine(track);
   map.trailColour = trailColour();
   map.layer = shownLayer();
   $("credit").hidden = !map.photosOn();
   $("credit").textContent = map.photosOn() ? map.imagery.credit || "" : "";
   showPins();
   map.spots = S.g && (S.mode === "plan" || S.mode === "walk") && !(S.plan && S.plan.visited) && !(S.walk && S.walk.free) ? spots().map(pinLocal) : [];
+  map.avoided = S.g && (S.mode === "plan" || S.mode === "walk") && !(S.walk && S.walk.free) ? avoids().map(pinLocal) : [];
   map.gates = S.g ? gateMarks() : [];
+  $("lgAvoid").hidden = !map.avoided.length;
   $("lgSpot").hidden = !map.spots.length;
   $("legend").hidden = !S.g;
   $("legend").classList.toggle("folded", !!S.meta.keyFolded);
   $("lgRange").textContent = heatRange() === "all" ? "" : ` · ${heatRange()} days`;
-  $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : S.mode === "walk" && S.walk.free ? (S.walk.goTo ? "to the display" : "way home") : "tonight";
+  $("lgPlan").textContent = S.mode === "edit" ? "to save" : picked ? "this walk" : S.mode === "walk" && S.walk.free ? (S.walk.goTo ? "to the display" : back("way home", "way back")) : "tonight";
   $("lgHeat").textContent = `walked (brighter = more)${heatRange() === "all" ? "" : `, last ${heatRange()} days`}`;
-  $("lgPlan").parentElement.hidden = S.mode === "pins" || S.mode === "home" || S.mode === "gates" || S.mode === "blocked" || S.mode === "heat" || (S.mode === "history" && !picked)
+  $("lgPlan").parentElement.hidden = marking || S.mode === "heat" || (S.mode === "history" && !picked)
     || (S.mode === "walk" && S.walk.free && !S.plan);
 
   if (S.mode !== "walk") sheet.dataset.mode = S.mode;
@@ -198,12 +291,13 @@ function render() {
   } else if (S.mode === "plan") {
     const p = S.plan;
     const nudge = unbackedCount();
-    const nPins = livePins().length;
+    const nPins = shownPins().length;
+    const fromAway = away() ? `<p class="small">⚑ Starts at your corner. ${AWAY_LINK}</p>` : "";
     const isTour = p && p.visited;
     sheet.innerHTML = p ? `
       <h2 class="fold" id="foldBtn">${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${p.minutes} min</h2>
       <p class="small">${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} new${p.houses ? `, about ${p.houses} houses` : ""}, ${p.turns.length} turns. <button id="hideRoute" class="link">Hide route</button></p>
-      ${isTour ? "" : `<p class="small">${spotLine(p)}</p>`}
+      ${fromAway}${isTour ? "" : `<p class="small">${spotLine(p)}</p>`}
       <div class="row tight"><button id="startWalk">▶ Start</button><button id="walked" class="secondary">✓ Walked it</button>
         <button id="showTurns" class="secondary">☰ Turns</button></div>
       <div class="row tight">${isTour
@@ -213,11 +307,12 @@ function render() {
       ${lengthRow()}
       <ol id="turnList" class="turns" hidden>${p.turns.map((t) => `<li>${t.text}</li>`).join("")}</ol>
       ${nudge ? `<p class="nudge">⚠ ${nudge} walk${nudge > 1 ? "s" : ""} not backed up yet. <button id="backup2" class="link">Back up now</button></p>` : ""}`
-      : `<h2>No loop found</h2><p>Try again, or pick another length.${spots().length ? ` Your spots may be in the way. ${CLEAR}` : ""}</p>
+      : `<h2>No loop found</h2><p>Try again, or pick another length.${spots().length || avoids().length ? ` Your marks may be in the way. ${clearLink()}` : ""}</p>${fromAway}
       <div class="row tight"><button id="another">↻ Try again</button><button id="lenBtn" class="secondary">⏱ Length</button></div>${lengthRow()}`;
     lengthControls();
     if (!p) S.tourCap = 0;
     if ($("clearSpots")) $("clearSpots").onclick = clearSpots;
+    if ($("clearAway")) $("clearAway").onclick = clearAway;
     if ($("another")) $("another").onclick = () => { makePlan(true); render(); map.fitPoints(planPoints()); };
     if ($("tour")) $("tour").onclick = () => { makeTour(false); render(); map.fitPoints(planPoints()); if (!S.plan) toast("No pinned display is in reach"); };
     if ($("newStreets")) $("newStreets").onclick = () => toPlan(true);
@@ -239,7 +334,7 @@ function render() {
         <div class="row tight"><button id="finish">■ Finish</button>${S.walk.sim ? "" : `<button id="pinHere" class="secondary">★ Pin display</button>`}
         <button id="recentre" class="secondary">◎ Centre</button>
         <button id="cancelWalk" class="secondary" aria-label="Cancel walk">✕</button></div>
-        <div class="row tight">${S.walk.free ? `<button id="wayHome" class="secondary">⌂ Way home</button>` : `<button id="replan" class="secondary">↻ New route from here</button>`}</div>
+        <div class="row tight">${S.walk.free ? `<button id="wayHome" class="secondary">${back("⌂ Way home", "⚑ Way back")}</button>` : `<button id="replan" class="secondary">↻ New route from here</button>`}</div>
         ${S.walk.sim ? `<div class="row tight"><button id="simSpeed" class="secondary">⏩ ${S.walk.sim.speed}×</button>
           <button id="simPause" class="secondary">⏸ Stop</button><button id="simDetour" class="secondary">↪ Detour</button>
           <button id="simLose" class="secondary">📶 No GPS</button></div>` : ""}`;
@@ -253,7 +348,7 @@ function render() {
         showPins(); map.draw();
         await saved;
       };
-      $("recentre").onclick = () => { startCompass(); unlockAudio(); map.follow = true; centreOnMe(); };
+      $("recentre").onclick = () => { if (S.walk.noGps) { watchGps(); render(); } startCompass(); unlockAudio(); map.follow = true; centreOnMe(); };
       $("cancelWalk").onclick = () => { if (confirm("Stop without saving this walk?")) stopWalk(false); };
       sheet.dataset.mode = "walk";
     }
@@ -261,20 +356,25 @@ function render() {
     const next = nextTurn();
     const mins = Math.floor(((w.sim ? w.sim.clock : Date.now()) - w.started) / 60000);
     const goal = w.goTo && target(), left = goal && S.plan && w.on ? Planner.metresLeft(S.g, S.plan, { step: w.progress, m: w.into }) : null;
-    if (w.free && !S.plan) $("nextLine").textContent = goal ? `Finding the way to ★ ${pinTitle(goal)}…` : w.reached ? `You're at ★ ${w.reached}` : "Walking without a route";
+    if (w.noGps) $("nextLine").textContent = "⚠ Location is off: the map can't follow you";
+    else if (w.free && !S.plan) $("nextLine").textContent = goal ? `Finding the way to ★ ${pinTitle(goal)}…` : w.reached ? `You're at ★ ${w.reached}` : "Walking without a route";
     else if (goal && !next) $("nextLine").textContent = `★ ${pinTitle(goal)}${left === null ? "" : `: ${Math.round(left / 10) * 10} m ahead`}`;
     else if (!w.begun) $("nextLine").innerHTML = `Walk to the start: <b>S</b> on the map`;
     else $("nextLine").innerHTML = next ? `<b>${next.n}</b><span class="dir">${Planner.turnGlyph(next.dir)}</span>`
       + `<span class="dist">${distWords(next)}</span> ${next.text}${next.then ? ` <span class="then">then ${Planner.turnGlyph(next.then.dir)}</span>` : ""}`
-      : "Last stretch: head home";
+      : back("Last stretch: head home", "Last stretch: back to your start");
     if (w.begun) turnCue(next);
-    $("walkInfo").textContent = `${w.sim ? "Simulated · " : ""}${mins} min walking · GPS ${w.status}${w.begun ? "" : " · Went another way? Tap ↻ once you're out"}${goal && next && left !== null ? ` · ${left < 1000 ? `${Math.round(left / 10) * 10} m` : km(left)} to ★ ${pinTitle(goal)}` : ""}`;
+    if (w.noGps) $("walkInfo").textContent = `${mins} min walking. To turn it on, allow location for this app or for Safari Websites in the phone's Settings, then tap ◎ Centre.${
+      w.free ? "" : " Without it, follow the numbers on the map and tap ■ Finish at the end."}`;
+    else $("walkInfo").textContent = `${w.sim ? "Simulated · " : ""}${mins} min walking · GPS ${gpsWords(w)}${w.begun ? "" : " · Went another way? Tap ↻ once you're out"}${goal && next && left !== null ? ` · ${left < 1000 ? `${Math.round(left / 10) * 10} m` : km(left)} to ★ ${pinTitle(goal)}` : ""}`;
   } else if (S.mode === "edit") {
     const e = S.edit;
     const m = [...e.edges].reduce((sum, id) => sum + S.g.edges[id].m, 0);
     const left = [...e.planned].filter((id) => !e.edges.has(id) && !S.g.edges[id].blocked).length;
     sheet.innerHTML = `
-      <h2>${e.walk ? `Fix ${walkDate(e.walk)}` : "Check the route"}: ${km(m)}</h2>
+      <h2>${e.walk ? `Fix ${walkDate(e.walk)}` : e.late ? `Check your walk of ${walkDate({ date: e.date })}` : "Check the route"}: ${km(m)}</h2>
+      ${e.failed ? `<p class="nudge">⚠ <b>Not saved.</b> This phone's storage may be full. Share a backup (this walk is in it), free some space, then save again.
+        <button id="backup3" class="link">Share a backup</button></p>` : ""}${e.late ? `<p class="small">It was never saved. Save it now, or leave it out.</p>` : ""}
       ${e.free ? `<p class="small">${e.edges.size ? "Streets found from GPS. Add any it missed." : "GPS found no streets. Tap the ones you walked."}</p>` : gpsNote(e.gps)}
       <p class="small">${e.tool === "block" ? "Tap a street that can't be walked (private, closed). It gets crosses and is never planned again; tap again to undo."
         : "White = will be saved as walked. Tap a street to add or remove it."}${left && e.tool !== "block" ? ` ${left} planned street${left === 1 ? " was" : "s were"} left out (dotted): if one can't be walked at all, mark it.` : ""}</p>
@@ -282,17 +382,25 @@ function render() {
         <button id="toolBlock" class="${e.tool === "block" ? "" : "secondary"}">${e.tool === "block" ? "✓ " : ""}✕ Tap = can't walk here</button></div>
       <div class="row"><button id="saveWalk">${e.sim ? "✓ Done (simulated, not saved)" : "✓ Save walk"}</button>${e.sim ? "" : `<button id="discard" class="secondary">${e.walk ? "✕ Cancel" : "✕ Don't save"}</button>`}</div>`;
     $("saveWalk").onclick = saveEdit;
+    if ($("backup3")) $("backup3").onclick = backup;
     $("toolWalked").onclick = () => { e.tool = "walked"; render(); };
     $("toolBlock").onclick = () => { e.tool = "block"; render(); };
     if ($("discard")) $("discard").onclick = () => {
       if (e.walk) { S.edit = null; S.mode = "history"; render(); }      // fixing a saved walk: back to it, unchanged
-      else if (confirm("Throw this walk away?")) { S.edit = null; S.walk = null; delete S.meta.walk; saveMeta(); toPlan(false); }
+      else if (confirm("Throw this walk away?")) { S.walks = S.walks.filter((w) => w.id !== e.id); S.edit = null; S.walk = null; delete S.meta.walk; saveMeta(); toPlan(false); }
     };
   } else if (S.mode === "home") {
     sheet.innerHTML = `<h2>⌂ Move home</h2>
       <p class="small">Tap the map where home is. The ring snaps to the nearest street corner.</p>
       <div class="row"><button id="homeDone" class="secondary">✕ Cancel</button></div>`;
     $("homeDone").onclick = () => toPlan(false);
+  } else if (S.mode === "away") {
+    sheet.innerHTML = `<h2>⚑ Start somewhere else tonight</h2>
+      <p class="small">Tap the map where the walk will start, such as where you park. It ends there too. Tomorrow's starts from home again.</p>
+      <div class="row tight"><button id="awayHere">◎ Where I am now</button>${away() ? `<button id="clearAway" class="secondary">⌂ From home</button>` : ""}<button id="awayDone" class="secondary">✕ Cancel</button></div>`;
+    $("awayHere").onclick = awayHere;
+    if ($("clearAway")) $("clearAway").onclick = clearAway;
+    $("awayDone").onclick = () => toPlan(false);
   } else if (S.mode === "gates") {
     const n = (S.meta.gates || []).length;
     sheet.innerHTML = `<h2>▣ Start and end points: ${n || "home"}</h2>
@@ -309,10 +417,12 @@ function render() {
       <div class="row"><button id="blockedDone">✓ Done</button></div>`;
     $("blockedDone").onclick = () => toPlan(false);
   } else if (S.mode === "pins") {
-    const n = livePins().length;
+    const n = shownPins().length;
     sheet.innerHTML = `<h2>★ Display pins: ${n}</h2>
+      ${seasonRow()}
       <p class="small">Tap the map to pin a great display. Tap a ★ to go there, name it or remove it.</p>
       <div class="row"><button id="pinsDone">✓ Done</button></div>`;
+    wireSeason(sheet);
     $("pinsDone").onclick = () => toPlan(false);
   } else if (S.mode === "history") {
     if (picked) {
@@ -364,9 +474,20 @@ function render() {
     if (!safe) $("backup1").onclick = async () => { await backup(); toPlan(true); };
     $("later").onclick = () => toPlan(true);
   }
-  map.draw();
+  if (S.mode === "walk") map.requestDraw(); else map.draw();      // mid-walk: one drawing per GPS fix, none while the screen is off
   maybeShowUpdate();
   showOffer();
+}
+
+// A GPS trail in map metres, without the places closer together than its dots. A trail that grows is only added to.
+let line = { track: null };
+function trackLine(track) {
+  if (line.track !== track || line.seed !== S.seed || line.n > track.length) line = { track, seed: S.seed, n: 0, pts: [] };
+  for (; line.n < track.length; line.n++) {
+    const p = toLocal(track[line.n][1], track[line.n][2]), q = line.pts[line.pts.length - 1];
+    if (!q || Math.hypot(p[0] - q[0], p[1] - q[1]) >= 3) line.pts.push(p);
+  }
+  return line.pts;
 }
 
 // The map without a route: walked streets only. Tonight's loop is kept for the way back.
@@ -402,6 +523,7 @@ function planPoints() {
 
 function toPlan(fresh) {
   S.mode = "plan";
+  if (placeTonight() || (S.meta.plan && !tonight(S.meta.plan))) { fresh = true; S.plan = null; }      // another start, or another day
   if (!S.plan && !fresh) restorePlan();           // put aside for a walk without a route
   const midWalk = S.plan && S.plan.at;            // planned again on a walk that was dropped: no loop to start from home
   if (fresh || midWalk || (S.meta.plan && S.meta.plan.midWalk) || planBlocked() || !S.plan) { S.avoid = []; makePlan(false); }   // a loop through a street marked since is no use
@@ -432,19 +554,39 @@ function startWalk(resume, sim, free = !!(resume && resume.free)) {
     render();
     return;
   }
-  S.meta.walk = { day: todayKey(), started, track, totalM, at, begun: S.walk.begun, free, way: (resume && resume.way) || null, goTo: (resume && resume.goTo) || null };
+  S.meta.walk = { id: (resume && resume.id) || uid("w"), day: resume ? resume.day : todayKey(), started, track, totalM, at, begun: S.walk.begun, free, way: (resume && resume.way) || null, goTo: (resume && resume.goTo) || null };
   Object.assign(S.walk, { goTo: S.meta.walk.goTo, tries: 0, lost: 0 });      // the way there is found again from the first good fix
   keepAwake();
-  if (navigator.geolocation) {
-    watchId = navigator.geolocation.watchPosition(onFix, (e) => { S.walk.status = "unavailable (" + (e.message || e.code) + ")"; render(); },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
-  } else S.walk.status = "not available";
+  watchGps();
   tick = setInterval(render, 15000);
   saveMeta();
   render();
 }
+function watchGps() {                    // again after location was turned on: a refusal ends the first try for good
+  if (!navigator.geolocation) { S.walk.noGps = true; return; }
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  S.walk.noGps = false;
+  S.walk.status = "starting…";
+  watchId = navigator.geolocation.watchPosition(onFix, (e) => {
+    if (!S.walk || S.walk.sim) return;
+    S.walk.noGps = e.code === 1;
+    S.walk.status = "no signal, still trying";
+    render();
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+}
+const QUIET_MS = 30000;                  // no fix for this long: say so, instead of the last accuracy
+const gpsWords = (w) => (!w.sim && w.fixAt && Date.now() - w.fixAt > QUIET_MS ? "lost, still trying" : w.status);
+function keepWalk() {                    // the walk so far, for a reopen: the trail and the place on the route
+  const w = S.walk, m = S.meta.walk;
+  if (!w || w.sim || !m || S.mode !== "walk") return;
+  m.track = w.track;
+  if (S.plan && !w.goTo) m.at = { step: w.progress, m: w.into };
+  saveMeta().catch(() => {});            // said by keep(); the next one may work
+}
 function onFix(p) {
-  if (!S.walk) return;
+  if (!S.walk || S.mode !== "walk") return;
+  S.walk.fixAt = Date.now();
+  S.walk.noGps = false;
   addFix(p);
   if (map.follow) centreOnMe();
   render();
@@ -460,7 +602,7 @@ function addFix(p) {
   const { heading, speed } = p.coords;   // GPS course while moving, when the compass is off or quiet
   if (heading != null && !isNaN(heading) && speed > 0.6 && !(S.compassAt > Date.now() - 3000)) setHeading(heading);
   w.status = `±${Math.round(p.coords.accuracy)} m`;
-  if (!w.sim && w.track.length % 10 === 0) { S.meta.walk.track = w.track; saveMeta(); }
+  if (w.track.length % 10 === 0) keepWalk();
 }
 
 // The trail in map metres, and where the walker was some 20 m ago: tells which way they go.
@@ -514,8 +656,8 @@ function towardsPin(acc) {               // at every fix: the way there once the
   w.progress = 0; w.into = p.at.m; w.cued = null;
   trackProgress();
   if (again) return;
-  const back = before && p.steps[0].from !== Planner.standing(S.g, x, y, before).from;
-  toast(`${back ? "↶ Turn around. " : ""}★ About ${Math.max(1, Math.round(p.leftM / Planner.PACE_MPS / 60))} min to ${pinTitle(pin)}`);
+  const turn = before && p.steps[0].from !== Planner.standing(S.g, x, y, before).from;
+  toast(`${turn ? "↶ Turn around. " : ""}★ About ${Math.max(1, Math.round(p.leftM / Planner.PACE_MPS / 60))} min to ${pinTitle(pin)}`);
 }
 // On a walk without a route: close to the shortest way home, past the most houses not passed before. Another tap starts again from here.
 function wayHome() {
@@ -524,7 +666,7 @@ function wayHome() {
   const { pts, before, x, y } = trail();
   if (S.g.edges[Planner.standing(S.g, x, y, before).e].inside) return toast("You're inside your entrances already");
   const p = Planner.wayHome(S.g, { x, y, before, walked: Planner.matchTrack(S.g, pts, []).edges, walks: Planner.walksToIds(S.g, liveWalks()) });
-  if (!p) return toast("✕ No way home found from here");
+  if (!p) return toast(`✕ No way ${back("home", "back")} found from here`);
   S.plan = p;
   w.progress = p.at.step; w.into = p.at.m;
   w.cued = null;                         // turn numbers start over
@@ -533,8 +675,8 @@ function wayHome() {
   saveMeta();
   trackProgress();
   render();
-  const min = (m) => Math.max(1, Math.round(m / Planner.PACE_MPS / 60)), back = before && p.steps[0].from !== Planner.standing(S.g, x, y, before).from;
-  toast(`${back ? "↶ Turn around. " : ""}⌂ About ${min(p.leftM)} min home${p.unseen ? `, past ${p.unseen} new house${p.unseen === 1 ? "" : "s"}` : ""}`
+  const min = (m) => Math.max(1, Math.round(m / Planner.PACE_MPS / 60)), turn = before && p.steps[0].from !== Planner.standing(S.g, x, y, before).from;
+  toast(`${turn ? "↶ Turn around. " : ""}⌂ About ${min(p.leftM)} min ${back("home", "back")}${p.unseen ? `, past ${p.unseen} new house${p.unseen === 1 ? "" : "s"}` : ""}`
     + (min(p.leftM) > min(p.shortestM) ? ` (shortest: ${min(p.shortestM)} min)` : ""));
 }
 
@@ -567,7 +709,7 @@ function replanWalk() {
   }
   trackProgress();
   render();
-  toast(`${p.turnBack ? "↶ Turn around. " : ""}${p.direct ? "Shortest way home" : "New route"}: about ${Math.max(1, Planner.minutesFor(p.leftM))} min to home`
+  toast(`${p.turnBack ? "↶ Turn around. " : ""}${p.direct ? back("Shortest way home", "Shortest way back") : "New route"}: about ${Math.max(1, Planner.minutesFor(p.leftM))} min to ${back("home", "your start")}`
     + (p.lostStops ? ". No time left for your ◆ spot" : ""));
 }
 
@@ -628,7 +770,7 @@ function centreOnMe() {
   if (!map.pos) return;
   map.view.cx = map.pos.x; map.view.cy = map.pos.y;
   map.view.scale = Math.max(map.view.scale, 0.6);
-  map.draw();
+  map.requestDraw();
 }
 // Where the walker is on the plan: S.walk.progress (step index), S.walk.into (metres into it) and S.walk.on (on the
 // route now; while off it, the last place on it is kept).
@@ -661,8 +803,9 @@ function setOut(w) {
 }
 // Entrance markers: S and E on tonight's route; on the marking screen all of them, unlettered.
 function gateMarks() {
-  if (!gated()) return [];
-  if (S.mode === "gates") return S.g.gates.map((n) => [...S.g.nodes[n], ""]);
+  if (S.mode === "gates") return (S.meta.gates || []).length ? S.g.homeGates.map((n) => [...S.g.nodes[n], ""]) : [];
+  if (S.mode === "away" && away()) return [[...S.g.nodes[S.g.home], "S/E"]];
+  if (!gated() && !away()) return [];
   if ((S.mode !== "plan" && S.mode !== "walk") || !S.plan) return [];
   const s = S.plan.steps[0].from, e = S.plan.steps[S.plan.steps.length - 1].to;
   if (S.walk && S.walk.goTo) return [];
@@ -723,7 +866,7 @@ function turnCue(next) {
 }
 
 // Which way the phone faces, for the arrow on the walker's dot: the compass when allowed, else the GPS course.
-let compassOn = false;
+let compassOn = false, shownHeading = null, headingAt = 0;
 function onCompass(ev) {
   const angle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
   const h = Planner.compassHeading(ev, angle);
@@ -732,9 +875,13 @@ function onCompass(ev) {
   setHeading(h);
 }
 function setHeading(h) {
-  const prev = map.heading;
-  map.heading = Planner.easeHeading(prev, h);
-  if (prev === null || Math.abs(((map.heading - prev + 540) % 360) - 180) >= 2) map.requestDraw();
+  map.heading = Planner.easeHeading(map.heading, h);
+  // The compass speaks up to 60 times a second and a hand sways: the arrow follows at most ten times a second, for 3° or more.
+  const now = Date.now();
+  if (shownHeading === null || (now - headingAt >= 100 && Math.abs(((map.heading - shownHeading + 540) % 360) - 180) >= 3)) {
+    shownHeading = map.heading; headingAt = now;
+    map.requestDraw();
+  }
   if (S.meta.facingUp && S.mode === "walk") map.aim(map.heading);
 }
 // The button under the menu, on a walk only: north at the top of the map, or the way the phone faces (saved).
@@ -769,7 +916,7 @@ function stopCompass() {
   window.removeEventListener("deviceorientationabsolute", onCompass);
   window.removeEventListener("deviceorientation", onCompass);
   compassOn = false;
-  map.heading = null;
+  map.heading = shownHeading = null;
 }
 function stopWalk(keepTrack) {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
@@ -783,13 +930,52 @@ function stopWalk(keepTrack) {
   map.pos = null;
   stopCompass();
   map.level();
-  // Without a route the GPS trail is all there is: kept until the check screen is done, so closing the app there loses nothing.
-  if (keepTrack && S.walk.free) { S.meta.walk.track = S.walk.track; saveMeta(); } else if (S.meta.walk) { delete S.meta.walk; saveMeta(); }
-  if (!keepTrack) { S.walk = null; toPlan(false); }
+  if (!keepTrack) { delete S.meta.walk; saveMeta(); S.walk = null; toPlan(false); }
 }
 function finishWalk() {
-  const track = S.walk.track, sim = !!S.walk.sim, free = S.walk.free;
+  const { track, free } = S.walk, sim = !!S.walk.sim;
   stopWalk(true);
+  openCheck(track, free, sim);
+  // The walk stays in S.meta.walk until the check screen is done, so closing the app there loses nothing.
+  if (!sim) { Object.assign(S.meta.walk, { track, done: Date.now(), planned: keysOf(S.edit.planned) }); keepCheck(); }
+  render();
+}
+const keysOf = (ids) => [...ids].map((id) => S.g.edges[id].key);
+const idsOf = (keys) => keys.map((k) => S.g.keyIndex.get(k)).filter((id) => id !== undefined);
+function keepCheck() {
+  const e = S.edit, m = S.meta.walk;
+  if (!e || e.walk || e.sim || !m || !m.done) return;
+  e.id = m.id;
+  e.date = new Date(m.done).toISOString();
+  m.edges = keysOf(e.edges);
+  saveMeta().catch(() => {});
+}
+// A walk left behind by a closed app. Still going (today, or a fix in the last hours): walk on. Finished but not saved, or
+// never finished on an earlier day: back on the check screen. One that hardly left its first place was no walk.
+const STILL_MS = 3 * 3600e3, MOVED_M = 100;
+const lastFix = (w) => {                 // when it was last heard of
+  const t = w.track && w.track.length ? w.track[w.track.length - 1][0] : 0;
+  return t >= w.started && t <= Date.now() ? t : w.started;
+};
+const stillGoing = (w) => !w.done && (w.day === todayKey() || Date.now() - lastFix(w) < STILL_MS);
+function recoverWalk(w) {
+  const track = w.track || [], pts = track.map((p) => toLocal(p[1], p[2]));
+  const still = track.length ? !pts.some((p) => Math.hypot(p[0] - pts[0][0], p[1] - pts[0][1]) >= MOVED_M) : w.free;
+  if (S.walks.some((x) => x.id === w.id) || (!w.done && still)) { delete S.meta.walk; saveMeta().catch(() => {}); return false; }
+  S.plan = null;
+  if (!w.free) restorePlan();
+  S.walk = { started: w.started, track, free: !!w.free };
+  openCheck(track, !!w.free || !S.plan, false);
+  if (w.edges) Object.assign(S.edit, { edges: new Set(idsOf(w.edges)), planned: new Set(idsOf(w.planned || [])), gps: null });
+  if (w.free) S.plan = null;
+  S.edit.late = !w.done || w.day !== todayKey();
+  if (!w.done) Object.assign(S.meta.walk, { id: w.id || uid("w"), done: lastFix(w), planned: keysOf(S.edit.planned) });
+  keepCheck();
+  render();
+  toast("This walk was not saved yet: check it and save it");
+  return true;
+}
+function openCheck(track, free, sim) {
   // Pre-fill the check screen from GPS: detours added, skipped streets dropped (the plan as is without usable fixes).
   const pts = track.map(([t, lat, lon, acc]) => [t, ...toLocal(lat, lon), acc]);
   const m = Planner.matchTrack(S.g, pts, free ? [] : S.plan.steps.map((s) => s.e));
@@ -797,7 +983,6 @@ function finishWalk() {
   m.added = m.added.filter((id) => !S.g.edges[id].inside);
   startEdit(m.edges, track, m.matched ? { added: m.added.length, dropped: m.dropped.length } : null);
   Object.assign(S.edit, { sim, free });
-  render();
 }
 
 // ---------- confirm/fix, then save ----------
@@ -815,6 +1000,7 @@ async function onMapTap(x, y) {
   if (S.mode === "home") {
     const node = Planner.nodeNear(S.g, x, y);
     Planner.setHome(S.g, node);
+    delete S.meta.away;
     const [lat, lon] = toLatLon(...S.g.nodes[node]);
     S.meta.home = { lat, lon };
     delete S.meta.plan;
@@ -830,6 +1016,7 @@ async function onMapTap(x, y) {
     return hit && !spots().some((p) => far(p) < far(hit)) ? nameBox(hit, false) : tapSpot(x, y);
   }
   if (S.mode === "gates") return tapGate(x, y);
+  if (S.mode === "away") return setAway(x, y);
   if (S.mode === "walk") {               // a display on the way: go there, or name it
     const hit = !S.walk.sim && pinAt(x, y, 20 / map.view.scale);
     return hit ? nameBox(hit, false) : undefined;
@@ -841,7 +1028,7 @@ async function onMapTap(x, y) {
     render();
     return saved;
   }
-  if (S.mode === "edit" || S.mode === "blocked") await tapStreet(x, y);
+  if (S.mode === "edit" || S.mode === "blocked") { await tapStreet(x, y); keepCheck(); }
 }
 async function saveEdit() {
   if (S.edit.sim) {                  // a simulated walk only shows the check screen; it never joins the real walks
@@ -851,9 +1038,11 @@ async function saveEdit() {
     return;
   }
   if (S.edit.free && !S.edit.edges.size) return toast("Tap the streets you walked first");
-  const now = new Date().toISOString(), keys = (ids) => [...ids].map((id) => S.g.edges[id].key);
+  if (S.edit.saving) return;             // a second tap while the first is being written
+  S.edit.saving = true;
+  const now = new Date().toISOString(), e = S.edit;
   if (S.edit.walk) {                 // a saved walk, fixed
-    S.hist.sel = await saveFixed();
+    try { S.hist.sel = await saveFixed(); } catch { e.saving = false; return; }      // said by keep()
     S.mode = "history";
     render();
     toast("✓ Walk fixed");
@@ -861,15 +1050,17 @@ async function saveEdit() {
     syncNow(false);
     return;
   }
-  const w = { id: uid("w"), date: now, edges: keys(S.edit.edges), source: S.edit.track ? "walk" : "plan", savedAt: now };
-  if (S.edit.planned.size) w.planned = keys(S.edit.planned);      // what the plan asked for: a review shows what was left out
-  if (S.edit.track && S.edit.track.length) w.track = S.edit.track;
+  e.id = e.id || uid("w");               // the same one when it is saved again after a failure or a reopen
+  const w = { id: e.id, date: e.date || now, edges: keysOf(e.edges), source: e.track ? "walk" : "plan", savedAt: now };
+  if (e.planned.size) w.planned = keysOf(e.planned);      // what the plan asked for: a review shows what was left out
+  if (e.track && e.track.length) w.track = Store.thinTrack(e.track);
   S.walks = Store.mergeWalks(S.walks, [w]);
-  await saveWalks();
-  delete S.meta.plan;
-  delete S.meta.spots;                   // they were for this walk
-  delete S.meta.walk;
-  await saveMeta();
+  try { await saveWalks(); } catch {     // it stays on this screen, and in a backup shared from here
+    e.saving = false; e.failed = true;
+    return render();
+  }
+  for (const k of ["plan", "spots", "avoids", "away", "walk"]) delete S.meta[k];      // they were for this walk
+  await saveMeta().catch(() => {});      // the walk is safe: a reopen sees its id among the saved ones
   S.edit = null; S.walk = null; S.plan = null;
   S.mode = "saved";
   render();
@@ -924,7 +1115,8 @@ function openMenu(page = "") {
       ${S.g ? `<p class="menuLabel">Heatmap shows</p><div class="swatches">${HEAT_RANGES.map(([k, name]) => `<button class="secondary" data-range="${k}">${
         k === heatRange() ? "✓ " : ""}${name}</button>`).join("")}</div>` : ""}
       ${screens ? `<div class="grid">${item("mHeat", "◐ Heatmap")}${item("mHistory", `🗓 Past walks (${liveWalks().length})`)}
-        ${item("mPins", `★ Displays (${livePins().length})`)}${item("mBlocked", `✕ Can't walk (${map.blocked.size})`)}</div>` : ""}
+        ${item("mPins", `★ Displays (${shownPins().length})`)}${item("mBlocked", `✕ Can't walk (${map.blocked.size})`)}
+        ${item("mAway", `⚑ Start elsewhere tonight${away() ? " (on)" : ""}`)}</div>` : ""}
       <div class="col menuMore">${item("mSettings", "⚙\uFE0E Settings <span>›</span>")}${item("mFiles", "⇄ Backup and files <span>›</span>")}</div>`;
   }
   const on = (id, fn) => { if ($(id)) $(id).onclick = fn; };
@@ -940,8 +1132,9 @@ function openMenu(page = "") {
   go("mHistory", () => { S.hist = { sel: null, limit: 40 }; screen("history")(); });
   go("mPins", screen("pins"));
   go("mBlocked", screen("blocked"));
-  go("mHome", () => { screen("home")(); map.fitRadius(250, ...S.g.nodes[S.g.home]); });
-  go("mGates", () => { screen("gates")(); map.fitRadius(250, ...S.g.nodes[S.g.home]); });
+  go("mAway", () => { screen("away")(); map.fitRadius(1400, ...S.g.nodes[S.g.homeNode]); });
+  go("mHome", () => { screen("home")(); map.fitRadius(250, ...S.g.nodes[S.g.homeNode]); });
+  go("mGates", () => { screen("gates")(); map.fitRadius(250, ...S.g.nodes[S.g.homeNode]); });
   on("mSound", async () => {
     S.meta.turnSound = !turnSound();
     await saveMeta();
@@ -969,12 +1162,15 @@ function load() {
   Planner.setGates(S.g, gateNodes());
   map.setGraph(S.g, S.seed.base);
   applyBlocked();
+  placeTonight();
   map.setImagery(photos());
   S.mode = "plan";
   S.avoid = [];                        // street ids of the previous map file
   spotUndo = null;
-  const w = S.meta.walk, going = w && w.day === todayKey();
-  if (!(going && w.free) && !restorePlan()) makePlan(false);
+  const w = S.meta.walk, going = !!w && stillGoing(w);
+  if (w && !going && recoverWalk(w)) return;
+  if (w && !going) placeTonight();       // dropped: its start and marks go with it
+  if (!(going && w.free) && !restorePlan()) { makePlan(false); if (w) w.at = null; }      // a place on another route means nothing
   render();
   map.fitPoints(planPoints());
   if (going && (S.plan || w.free)) {
@@ -1001,7 +1197,12 @@ async function main() {
   $("upBtn").onclick = toggleUp;
   map.onTurn = (deg) => { $("upNeedle").style.transform = `rotate(${-deg}deg)`; };   // the needle keeps pointing north
   $("legend").onclick = () => { S.meta.keyFolded = !S.meta.keyFolded; saveMeta(); $("legend").classList.toggle("folded", S.meta.keyFolded); };
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.mode === "walk") keepAwake(); });
+  map.onHold = (x, y) => (S.mode === "plan" && S.g ? void holdStreet(x, y) : false);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return keepWalk();      // the phone may close the app while it is out of sight
+    if (S.mode === "walk") { keepAwake(); if (S.walk.noGps && !S.walk.sim) watchGps(); render(); }
+    if (S.mode === "plan" && S.meta.plan && !tonight(S.meta.plan)) toPlan(false);      // left open since another day
+  });
   wirePage();
   await loadSaved();
   load();

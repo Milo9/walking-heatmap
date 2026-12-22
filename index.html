@@ -9,7 +9,7 @@
   <title>Walking Heatmap</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
-  <link rel="stylesheet" href="style.css?v=56">
+  <link rel="stylesheet" href="style.css?v=57">
 </head>
 <body class="app">
   <div id="mapWrap">
@@ -29,6 +29,7 @@
         <span id="lgBlocked" hidden><b class="lg-x">✕✕</b>can't walk</span>
         <span>★ display</span>
         <span id="lgSpot" hidden>◆ your spot</span>
+        <span id="lgAvoid" hidden>⊘ keeping off</span>
       </span>
       <span class="lgShort">Key<span id="lgRange"></span></span>
     </button>
@@ -50,18 +51,19 @@
       <input id="pinName" class="text" type="text" maxlength="40" placeholder="Name (optional)" aria-label="Name of this display"
         autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
       <div class="row" id="pinGoRow"><button id="pinGo" type="button" class="secondary">➤ Go there</button></div>
+      <div class="row" id="pinAgainRow" hidden><button id="pinAgain" type="button" class="secondary">★ Back this season</button></div>
       <div class="row"><button id="pinSave" type="submit">✓ Done</button><button id="pinRemove" type="button" class="secondary">✕ Remove pin</button></div>
     </form>
   </dialog>
   <input type="file" id="fileIn" hidden>
-  <script src="planner.js?v=56"></script>
-  <script src="store.js?v=56"></script>
-  <script src="basemap.js?v=56"></script>
-  <script src="imagery.js?v=56"></script>
-  <script src="map.js?v=56"></script>
-  <script src="sync.js?v=56"></script>
-  <script src="demo.js?v=56"></script>
-  <script src="shared.js?v=56"></script>
-  <script src="app.js?v=56"></script>
+  <script src="planner.js?v=57"></script>
+  <script src="store.js?v=57"></script>
+  <script src="basemap.js?v=57"></script>
+  <script src="imagery.js?v=57"></script>
+  <script src="map.js?v=57"></script>
+  <script src="sync.js?v=57"></script>
+  <script src="demo.js?v=57"></script>
+  <script src="shared.js?v=57"></script>
+  <script src="app.js?v=57"></script>
 </body>
 </html>

@@ -39,6 +39,7 @@
   }
 
   const AIM_SLACK = 6;          // degrees
+  const HOLD_MS = 500;
   const angleTo = (from, to) => ((to - from + 540) % 360) - 180;   // the short way round
 
   class MapView {
@@ -65,6 +66,9 @@
       this.pinOn = -1;                // the pin whose name box is open: ringed
       this.gates = [];                // [x, y, "S" | "E" | "S/E" | ""]: where walks start and end, white squares
       this.spots = [];                // spots tonight's walk must pass: white diamonds
+      this.avoided = [];              // streets to keep off tonight: a no-entry sign where each was held
+      this.oldPins = new Set();       // indexes of pins from earlier seasons: hollow stars
+      this.onHold = null;             // (x, y): a finger held still on the map (or a right click), instead of a tap
       this.view = { cx: 0, cy: 0, scale: 0.3 };
       this.rot = 0;                   // the bearing at the top of the screen: 0 = north up
       this.aimAt = null;              // the bearing the map is turning to, or null
@@ -235,7 +239,7 @@
     _overlayTags(zoom) {
       if (!this.overlays.length) return [];
       const out = [], by = this._lanes(), w = Math.max(3, 4 * zoom), W = this.c.clientWidth, H = this.c.clientHeight;
-      const taken = [...this.pins.map((p) => this.toScreen(p[0], p[1])), this.toScreen(...this.g.nodes[this.g.home])];
+      const taken = [...this.pins.map((p) => this.toScreen(p[0], p[1])), this.toScreen(...this.g.nodes[this.g.homeNode])];
       this.overlays.forEach((o, i) => {
         const n = o.edges.length;
         for (let part = 0; part < 3; part++) for (let j = 0; j < Math.ceil(n / 3); j++) {
@@ -275,6 +279,7 @@
     }
 
     draw() {
+      if (this._frame) { cancelAnimationFrame(this._frame); this._frame = 0; }      // this drawing is the one that was asked for
       const ctx = this.ctx, g = this.g;
       const dpr = window.devicePixelRatio || 1;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -360,13 +365,14 @@
         }
         ctx.setLineDash([]);
       }
-      for (const [x, y] of this.pins) this._star(...this.toScreen(x, y));   // pinned displays: white stars
+      this.pins.forEach(([x, y], i) => this._star(...this.toScreen(x, y), this.oldPins.has(i)));   // pinned displays: white stars
       if (this.pins[this.pinOn]) {
         const [x, y] = this.toScreen(...this.pins[this.pinOn]);
         for (const [colour, width] of [["#101318", 6], ["#ffffff", 2.5]]) { ctx.beginPath(); ctx.arc(x, y, 19, 0, 7); ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.stroke(); }
       }
       for (const [x, y] of this.spots) this._diamond(...this.toScreen(x, y));
-      const [hx, hy] = this.toScreen(...g.nodes[g.home]);   // home: hollow ring
+      for (const [x, y] of this.avoided) this._noEntry(...this.toScreen(x, y));
+      const [hx, hy] = this.toScreen(...g.nodes[g.homeNode]);   // home: hollow ring
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4; ctx.fillStyle = "#14171e";
       ctx.beginPath(); ctx.arc(hx, hy, 9, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
       for (const m of marks.gates) this._square(m);
@@ -530,10 +536,10 @@
         for (const m of marks.turns) occ.line([m.x - m.w + 11, m.y, m.x + m.w - 11, m.y], 13);
       }
       if (this.track.length > 1) occ.line(scr(this.track.flat()), 3);
-      for (const [x, y] of [...this.pins, ...this.spots]) occ.circle(...this.toScreen(x, y), 13);
+      for (const [x, y] of [...this.pins, ...this.spots, ...this.avoided]) occ.circle(...this.toScreen(x, y), 13);
       for (const m of this._pinLabels(marks)) occ.line([m.x - m.w, m.y, m.x + m.w, m.y], 10);
       for (const m of marks.gates) occ.circle(m.x, m.y, m.w + 2);
-      if (this.g) occ.circle(...this.toScreen(...this.g.nodes[this.g.home]), 12);
+      if (this.g) occ.circle(...this.toScreen(...this.g.nodes[this.g.homeNode]), 12);
       if (this.pos) occ.circle(...this.toScreen(this.pos.x, this.pos.y), this.heading !== null ? 26 : 12);
       return occ;
     }
@@ -558,7 +564,7 @@
         if (same) { same.text += "·" + t.n; same.w = 5 + 3.8 * same.text.length; } else turns.push({ x, y, w: 11, text: String(t.n) });
       }
       const at = (p, w) => { const [x, y] = this.toScreen(p[0], p[1]); return { x, y, w }; };
-      const taken = [...turns, ...this.spots.map((p) => at(p, 13)), ...(this.g ? [at(this.g.nodes[this.g.home], 11)] : [])];
+      const taken = [...turns, ...[...this.spots, ...this.avoided].map((p) => at(p, 13)), ...(this.g ? [at(this.g.nodes[this.g.homeNode], 11)] : [])];
       const gates = this.gates.map(([gx, gy, text]) => {
         const [ax, ay] = this.toScreen(gx, gy), w = text.length > 1 ? 17 : 11;
         const over = (x, y) => taken.reduce((sum, m) => sum + Math.max(0, w + m.w + 3 - Math.abs(m.x - x)) * Math.max(0, 25 - Math.abs(m.y - y)), 0);
@@ -579,7 +585,7 @@
     _pinLabels({ turns, gates }) {
       if (this.view.scale < 0.25 || !this.pins.some((p) => p[2])) return [];
       const at = ([x, y], w) => { const s = this.toScreen(x, y); return { x: s[0], y: s[1], w }; };
-      const taken = [...turns, ...gates, ...[...this.pins, ...this.spots].map((p) => at(p, 12)), at(this.g.nodes[this.g.home], 11)];
+      const taken = [...turns, ...gates, ...[...this.pins, ...this.spots, ...this.avoided].map((p) => at(p, 12)), at(this.g.nodes[this.g.homeNode], 11)];
       if (this.pos) taken.push(at([this.pos.x, this.pos.y], 11));
       const out = [];
       this.ctx.font = PIN_FONT;
@@ -634,7 +640,16 @@
       }
     }
 
-    _star(cx, cy) {
+    _noEntry(cx, cy) {                     // a ring with a bar through it
+      const ctx = this.ctx;
+      ctx.beginPath(); ctx.arc(cx, cy, 11, 0, 2 * Math.PI); ctx.fillStyle = "#101318"; ctx.fill();
+      for (const [colour, width] of [["#101318", 6], ["#ffffff", 3]]) {
+        ctx.strokeStyle = colour; ctx.lineWidth = width;
+        ctx.beginPath(); ctx.arc(cx, cy, 10, 0, 2 * Math.PI); ctx.moveTo(cx - 7, cy - 7); ctx.lineTo(cx + 7, cy + 7); ctx.stroke();
+      }
+    }
+
+    _star(cx, cy, hollow) {
       const ctx = this.ctx, R = 11, r = 4.8;
       ctx.beginPath();
       for (let i = 0; i < 10; i++) {
@@ -643,7 +658,8 @@
         if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
       }
       ctx.closePath();
-      ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#101318"; ctx.lineWidth = 2;
+      if (hollow) { ctx.strokeStyle = "#101318"; ctx.lineWidth = 5; ctx.stroke(); }
+      ctx.fillStyle = hollow ? "#101318" : "#ffffff"; ctx.strokeStyle = hollow ? "#ffffff" : "#101318"; ctx.lineWidth = 2;
       ctx.fill(); ctx.stroke();
     }
 
@@ -651,6 +667,11 @@
       const c = this.c;
       let grab = null;                     // what the press took hold of: dragged instead of the map
       let start = null, moved = false, pinch = null, painting = 0;   // painting: 1 armed (Shift held at the press), 2 under way
+      let holding = 0;                     // the timer of a finger held still
+      const hold = (x, y) => {             // onHold returns false where a hold means nothing: lifting the finger is then a tap
+        clearTimeout(holding);
+        if (!moved && this.onHold && this.onHold(...this.toWorld(x, y)) !== false) moved = true;
+      };
       // Whenever a finger lands or lifts, the gesture restarts from the fingers still down and the view as it is now.
       const anchor = () => {
         const p = [...this.pointers.values()];
@@ -662,6 +683,8 @@
         c.setPointerCapture(e.pointerId);
         this.pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
         moved = this.pointers.size > 1;      // two fingers are never a tap
+        clearTimeout(holding);
+        if (this.onHold && !moved && !e.button) holding = setTimeout(() => hold(e.offsetX, e.offsetY), HOLD_MS);
         painting = e.shiftKey && this.onPaint && this.pointers.size === 1 ? 1 : 0;
         if (grab) grab.cancel();             // a second finger
         grab = this.onGrab && !painting && this.pointers.size === 1 ? this.onGrab(...this.toWorld(e.offsetX, e.offsetY)) : null;
@@ -679,7 +702,7 @@
           moved = true; this.follow = false; this.requestDraw();
         } else if (start && this.pointers.size === 1) {
           const dx = e.offsetX - start.x, dy = e.offsetY - start.y;
-          if (Math.hypot(dx, dy) > 6) moved = true;
+          if (Math.hypot(dx, dy) > 6) { moved = true; clearTimeout(holding); }
           if (moved && painting) {
             if (painting === 1) { this.onPaint(...this.toWorld(start.x, start.y), true); painting = 2; }
             this.onPaint(...this.toWorld(e.offsetX, e.offsetY), false);
@@ -692,16 +715,22 @@
         }
       });
       const end = (e) => {
+        clearTimeout(holding);
         this.pointers.delete(e.pointerId);
         anchor();
         const held = grab;
         grab = null;
         if (held && moved) { if (e.type === "pointerup") held.drop(); else held.cancel(); }
         if (this.aimAt !== null) this._spin();
-        if (!moved && this.pointers.size === 0 && this.onTap) this.onTap(...this.toWorld(e.offsetX, e.offsetY));
+        if (!moved && this.pointers.size === 0 && this.onTap && !(this.onHold && e.button === 2)) this.onTap(...this.toWorld(e.offsetX, e.offsetY));
       };
       c.addEventListener("pointerup", end);
       c.addEventListener("pointercancel", (e) => { moved = true; end(e); });
+      c.addEventListener("contextmenu", (e) => {     // a mouse's right button; a phone's own long press must not open a menu
+        if (!this.onHold) return;
+        e.preventDefault();
+        if (e.pointerType !== "touch") { moved = false; hold(e.offsetX, e.offsetY); }
+      });
       c.addEventListener("wheel", (e) => {
         e.preventDefault();
         const before = this.toWorld(e.offsetX, e.offsetY);

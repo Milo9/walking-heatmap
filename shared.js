@@ -8,7 +8,7 @@ const S = { seed: null, imagery: null, g: null, walks: [], pins: [], blocked: []
   hist: { sel: null, limit: 40 } };
 const DAY = 86400000;
 const COVER_M = 1800;   // coverage counts streets this near home: the map shows more than a walk reaches
-const BUILD = 56;   // kept equal to version.json by ship
+const BUILD = 57;   // kept equal to version.json by ship
 let map;
 
 // ---------- helpers ----------
@@ -24,10 +24,31 @@ function unbackedCount() {
   const since = S.meta.lastBackupAt || "";
   return S.walks.filter((w) => w.source !== "seed" && (w.savedAt || "") > since).length;
 }
-async function saveMeta() { await Store.put("meta", S.meta); }
-async function saveWalks() { await Store.put("walks", S.walks); }
-async function savePins() { await Store.put("pins", S.pins); }
+// Every write to this device. One that fails is said out loud (at most once a minute), and still fails for the caller.
+let saidUnsaved = 0;
+async function keep(key, value) {
+  try { await Store.put(key, value); } catch (e) {
+    if (Date.now() - saidUnsaved > 60000) { saidUnsaved = Date.now(); toast("✕ Not saved: this device's storage may be full"); }
+    throw e;
+  }
+}
+async function saveMeta() { await keep("meta", S.meta); }
+async function saveWalks() { await keep("walks", S.walks); }
+async function savePins() { await keep("pins", S.pins); }
 const livePins = () => S.pins.filter((p) => !p.deleted);
+// The displays in use: this season's, or all of them once asked for. Older ones stay saved.
+const oldPin = (p) => !Store.thisSeason(p, Date.now());
+const shownPins = () => (S.meta.allPins ? livePins() : livePins().filter((p) => !oldPin(p)));
+function seasonRow() {                 // only when there is something to choose
+  const old = livePins().filter(oldPin).length;
+  if (!old) return "";
+  const b = (all, text) => `<button data-allpins="${all ? 1 : ""}" class="${!!S.meta.allPins === all ? "" : "secondary"}">${!!S.meta.allPins === all ? "✓ " : ""}${text}</button>`;
+  return `<div class="row bar">${b(false, `This season (${livePins().length - old})`)}${b(true, `All (${livePins().length})`)}</div>
+    ${S.meta.allPins ? `<p class="small">Hollow ★ = from an earlier season. If it is back, tap it and say so.</p>` : ""}`;
+}
+function wireSeason(el) {
+  el.querySelectorAll("[data-allpins]").forEach((b) => { b.onclick = () => { S.meta.allPins = !!b.dataset.allpins; saveMeta(); render(); }; });
+}
 // Streets marked "can't walk here" (private, closed): kept by street key, so they survive a new map file.
 const blockedIds = () => S.blocked.filter((b) => !b.deleted).map((b) => S.g.keyIndex.get(b.id)).filter((id) => id !== undefined);
 function applyBlocked() {
@@ -41,7 +62,7 @@ async function toggleBlocked(id) {
   const key = S.g.edges[id].key, now = new Date().toISOString();
   const cur = S.blocked.find((b) => b.id === key);
   S.blocked = Store.mergeWalks(S.blocked, [{ id: key, date: cur ? cur.date : now, savedAt: now, deleted: !!cur && !cur.deleted }]);
-  await Store.put("blocked", S.blocked);
+  await keep("blocked", S.blocked);
   applyBlocked();
   return S.g.edges[id].blocked;
 }
@@ -72,12 +93,14 @@ function nameBox(pin, fresh) {
   const box = $("pinBox"), input = $("pinName");
   if (box.open) { const done = box.onclose; box.close(); done(); }      // big screen: straight from one display to another
   const was = Store.pinName(pin), opened = Date.now();
-  let removed = false;
+  let removed = false, again = false;
   const settled = () => Date.now() - opened > 350;      // the click that follows the opening tap isn't for this box
   $("pinTitle").textContent = fresh ? "★ Display pinned" : "★ Display";
   input.value = was;
   $("pinForm").onsubmit = (e) => { e.preventDefault(); if (settled()) box.close(); };
   $("pinRemove").onclick = () => { if (settled()) { removed = true; box.close(); } };
+  $("pinAgainRow").hidden = !oldPin(pin);
+  $("pinAgain").onclick = () => { if (settled()) { again = true; box.close(); } };
   if ($("pinGo")) {                    // the phone page: not for one just pinned, that is where they stand
     $("pinGoRow").hidden = fresh || !!(S.walk && S.walk.sim);
     $("pinGo").onclick = () => { if (settled()) { box.close(); goToPin(pin.id); } };     // inside the tap: a phone asks for the compass only then
@@ -90,9 +113,9 @@ function nameBox(pin, fresh) {
     const name = Store.pinName({ name: input.value });
     input.blur();
     if (removed) await changePin(pin.id, { deleted: true });
-    else if (name !== was) await changePin(pin.id, { name });
+    else if (again || name !== was) await changePin(pin.id, { name, ...(again ? { seen: new Date().toISOString() } : {}) });
     if (S.mode === "pins" || S.mode === "plan" || S.viewer) render();
-    if (removed) toast("★ Display removed"); else if (name && name !== was) toast(`★ ${name}`);
+    if (removed) toast("★ Display removed"); else if (again) toast("★ Back this season"); else if (name && name !== was) toast(`★ ${name}`);
   };
   if (S.viewer) {                      // the map stays in use: the star can be dragged meanwhile
     S.pinOpen = pin.id;
@@ -103,12 +126,14 @@ function nameBox(pin, fresh) {
   if (fresh) input.focus(); else $("pinSave").focus();
 }
 function showPins() {
-  map.pins = S.g ? livePins().map((p) => [...pinLocal(p), Store.pinName(p)]) : [];
-  map.pinOn = S.pinOpen ? livePins().findIndex((p) => p.id === S.pinOpen) : -1;
+  const pins = S.g ? shownPins() : [];
+  map.pins = pins.map((p) => [...pinLocal(p), Store.pinName(p)]);
+  map.oldPins = new Set(pins.flatMap((p, i) => (oldPin(p) ? [i] : [])));
+  map.pinOn = S.pinOpen ? pins.findIndex((p) => p.id === S.pinOpen) : -1;
 }
 function pinAt(x, y, radiusM) {
   let best = null, bd = radiusM;
-  for (const p of livePins()) {
+  for (const p of shownPins()) {
     const [px, py] = pinLocal(p);
     const d = Math.hypot(px - x, py - y);
     if (d <= bd) { bd = d; best = p; }
@@ -128,10 +153,11 @@ function editWalk(id) {
 }
 // Saves it under the same id, so the newer copy wins on every device. Returns the id.
 async function saveFixed() {
-  const fixed = { ...S.edit.walk, edges: [...S.edit.edges].map((id) => S.g.edges[id].key), savedAt: new Date().toISOString() };
+  const edit = S.edit, was = S.walks;
+  const fixed = { ...edit.walk, edges: [...edit.edges].map((id) => S.g.edges[id].key), savedAt: new Date().toISOString() };
   S.edit = null;
   S.walks = Store.mergeWalks(S.walks, [fixed]);
-  await saveWalks();
+  try { await saveWalks(); } catch (e) { S.walks = was; S.edit = edit; S.mode = "edit"; render(); throw e; }      // still there to save again
   return fixed.id;
 }
 async function removeWalk(walk) {
@@ -197,7 +223,7 @@ function walkDate(w) {
   return w.source === "seed" ? day : `${day}, ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 }
 function fitEdges(ids) {
-  if (!ids.length) return map.fitRadius(1400, ...S.g.nodes[S.g.home]);
+  if (!ids.length) return map.fitRadius(1400, ...S.g.nodes[S.g.homeNode]);
   map.fitPoints(ids.flatMap((e) => { const xy = S.g.edges[e].xy; return [[xy[0], xy[1]], [xy[xy.length - 2], xy[xy.length - 1]]]; }));
 }
 
@@ -215,7 +241,7 @@ async function backup() {
     if (!S.viewer && navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Walks backup" });
     else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
     S.meta.lastBackupAt = now;
-    await saveMeta();
+    await saveMeta().catch(() => {});      // the file is out, whether or not this can be noted
     toast(S.viewer ? "✓ Backup saved to your downloads" : "✓ Backup shared");
   } catch (e) {
     if (e.name !== "AbortError") toast("✕ Backup failed: " + e.message);
@@ -239,7 +265,7 @@ async function mergeExport(obj, withSettings = true) {
   S.walks = Store.mergeWalks(S.walks, obj.walks);
   S.pins = Store.mergeWalks(S.pins, obj.pins || []);
   S.blocked = Store.mergeWalks(S.blocked, Store.cleanBlocked(obj.blocked));
-  await Store.put("blocked", S.blocked);
+  await keep("blocked", S.blocked);
   applyBlocked();
   if (S.g && planBlocked()) { delete S.meta.plan; makePlan(false); }
   await saveWalks();
@@ -262,7 +288,7 @@ async function importText(text, sha, synced) {
   if (kind === "seed") {
     if (!synced && S.seed && !confirm("Replace the street map with this seed file? Your saved walks are kept.")) return;
     S.seed = obj;
-    await Store.put("seed", obj);
+    await keep("seed", obj);
     S.walks = Store.mergeWalks(S.walks.filter((w) => w.source !== "seed"), Store.seedWalks(obj));
     await saveWalks();
     S.meta.have = { ...S.meta.have, seed: sha };
@@ -279,7 +305,7 @@ async function importText(text, sha, synced) {
     const tiles = {};
     for (const [k, b64] of Object.entries(obj.tiles)) tiles[k] = new Blob([Imagery.bytes(b64)], { type: "image/jpeg" });
     S.imagery = { ...obj, tiles };
-    await Store.put("imagery", S.imagery);
+    await keep("imagery", S.imagery);
     map.setImagery(S.imagery);
     if (!synced) S.meta.layer = "satellite";
     S.meta.have = { ...S.meta.have, imagery: sha };

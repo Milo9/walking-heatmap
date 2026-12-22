@@ -20,8 +20,8 @@
     return new Promise((res, rej) => {
       const t = d.transaction(STORE, mode);
       const req = fn(t.objectStore(STORE));
-      t.oncomplete = () => res(req && req.result);
-      t.onerror = () => rej(t.error);
+      t.oncomplete = () => { d.close(); res(req && req.result); };
+      t.onabort = () => { d.close(); rej(t.error || new Error("not saved")); };     // a full disk aborts without an error event
     });
   }
   const get = (k) => tx("readonly", (s) => s.get(k));
@@ -36,6 +36,26 @@
       if (!cur || (w.savedAt || "") > (cur.savedAt || "")) by.set(w.id, w);
     }
     return [...by.values()].sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+  }
+
+  // A GPS trail as it is kept: a place every THIN_M or so and to about a metre, which draws the same line in a fifth of the
+  // space (every backup carries every trail). Ends stay, and so do both sides of a pause.
+  const THIN_M = 4, PAUSE_MS = 10000;
+  function thinTrack(track) {
+    const r5 = (v) => Math.round(v * 1e5) / 1e5, out = [];
+    track.forEach((p, i) => {
+      const q = out[out.length - 1], next = track[i + 1];
+      const far = q && Math.hypot((p[1] - q[1]) * 110540, (p[2] - q[2]) * 111320 * Math.cos(p[1] * Math.PI / 180)) >= THIN_M;
+      if (!q || !next || far || next[0] - p[0] > PAUSE_MS || p[0] - track[i - 1][0] > PAUSE_MS) out.push([Math.round(p[0]), r5(p[1]), r5(p[2]), p[3]]);
+    });
+    return out;
+  }
+
+  // Lights seasons run from July to June and go by the year they start in. A display belongs to the last season it was seen in.
+  function season(ms) { const d = new Date(ms); return d.getFullYear() - (d.getMonth() < 6 ? 1 : 0); }
+  function thisSeason(pin, now) {
+    const t = Date.parse(typeof pin.seen === "string" ? pin.seen : pin.date);
+    return Number.isNaN(t) || season(t) >= season(now);
   }
 
   function seedWalks(seed) {
@@ -56,6 +76,7 @@
     facingUp: (v) => typeof v === "boolean",
     layer: (v) => ["map", "satellite", "plain"].includes(v),
     heatRange: (v) => ["7", "90", "all"].includes(v),
+    allPins: (v) => typeof v === "boolean",
   };
   function pickSettings(from) {
     const out = {};
@@ -86,7 +107,7 @@
     return null;
   }
 
-  const api = { use, get, put, mergeWalks, seedWalks, exportFile, cleanBlocked, pinName, pickSettings, missingSettings, fileKind };
+  const api = { use, get, put, mergeWalks, seedWalks, thinTrack, season, thisSeason, exportFile, cleanBlocked, pinName, pickSettings, missingSettings, fileKind };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Store = api;
 })(this);
