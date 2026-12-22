@@ -296,7 +296,7 @@ function render() {
     const isTour = p && p.visited;
     sheet.innerHTML = p ? `
       <h2 class="fold" id="foldBtn">${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${p.minutes} min</h2>
-      <p class="small">${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} new${p.houses ? `, about ${p.houses} houses` : ""}, ${p.turns.length} turns. <button id="hideRoute" class="link">Hide route</button></p>
+      <p class="small">${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} new${p.houses ? `, about ${p.houses} new house${p.houses === 1 ? "" : "s"}` : ""}, ${p.turns.length} turns. <button id="hideRoute" class="link">Hide route</button></p>
       ${fromAway}${isTour ? "" : `<p class="small">${spotLine(p)}</p>`}
       <div class="row tight"><button id="startWalk">▶ Start</button><button id="walked" class="secondary">✓ Walked it</button>
         <button id="showTurns" class="secondary">☰ Turns</button></div>

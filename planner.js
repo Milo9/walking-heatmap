@@ -8,6 +8,8 @@
   const NEAR_HOME_M = 120;      // streets this close to home may repeat without penalty and score nothing
   const PACE_MPS = 1.39;        // about 5 km/h
   const OLD_PENALTY = 1;        // score lost per metre of street walked before (away from home), most when walked lately
+  const NEW_HOUSE = 8;          // score of each house on a street never walked: the loop past the most of them wins
+  const MAIN_PENALTY = 0.5;     // score lost per metre of main road, so an unwalked one isn't a cheap way to a "new" loop
   const REPEAT_PENALTY = 1;     // score lost per metre the loop walks twice (away from home). Lower: more new streets, since many
                                 // lie behind a single way in; higher: fewer repeats, more walked streets and main roads
 
@@ -197,8 +199,9 @@
       seen.add(e.id);
       const f = fresh(e.id);
       score += edgeValue(e, f);
+      if (e.cls === "main") score -= e.m * MAIN_PENALTY;
       if (e.nearHome) continue;
-      if (f === 1) { newM += e.m; houses += e.houses; newStreets += 1; }
+      if (f === 1) { score += e.houses * NEW_HOUSE; newM += e.m; houses += e.houses; newStreets += 1; }
       else { oldM += e.m; score -= e.m * (1 - f) * OLD_PENALTY; }   // a loop of new streets beats one with more houses on old ones
     }
     score -= repeatM * REPEAT_PENALTY;   // the same street twice in one loop is worse than an old street
