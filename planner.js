@@ -6,7 +6,7 @@
   const CLASS_COST = { side: 1.0, service: 1.3, path: 1.15, main: 2.2 };
   const CLASS_VALUE = { side: 1.0, service: 0.4, path: 0.5, main: 0.25 };
   const NEAR_HOME_M = 120;      // streets this close to home may repeat without penalty and score nothing
-  const PACE_MPS = 1.39;        // about 5 km/h
+  const PACE_MPS = 1.39;        // about 5 km/h, until enough walks were timed (paceOf)
   const OLD_PENALTY = 1;        // score lost per metre of street walked before (away from home), most when walked lately
   const NEW_HOUSE = 8;          // score of each house on a street never walked: the loop past the most of them wins
   const MAIN_PENALTY = 0.5;     // score lost per metre of main road, so an unwalked one isn't a cheap way to a "new" loop
@@ -246,10 +246,34 @@
     });
   }
 
-  // Walk length setting, in minutes at PACE_MPS. stepLength: the next 5-minute mark up (dir 1) or down (-1).
+  // Walking speed in metres a second: all the distance of the last PACE_WALKS timed walks over all their time, stops included.
+  // A walk is timed by its GPS trail, or by the distance and seconds the map file has for it (m, s). One far off walking
+  // speed (Finish forgotten for hours, a ride home) doesn't count.
+  const PACE_WALKS = 30, PACE_LEAST = 10, PACE_STEP_M = 10;
+  function timed(w) {
+    if (!w.track || w.track.length < 2) return { m: w.m, s: w.s };
+    let m = 0, q = w.track[0];               // in steps of 10 m or more: the jitter between fixes isn't distance
+    for (const p of w.track) {
+      const d = Math.hypot((p[1] - q[1]) * 110540, (p[2] - q[2]) * 111320 * Math.cos(p[1] * Math.PI / 180));
+      if (d >= PACE_STEP_M) { m += d; q = p; }
+    }
+    return { m, s: (w.track[w.track.length - 1][0] - w.track[0][0]) / 1000 };
+  }
+  function paceOf(walks) {
+    let m = 0, s = 0, n = 0;
+    for (const w of [...walks].sort((a, b) => Date.parse(b.date) - Date.parse(a.date))) {
+      const t = timed(w), v = t.m / t.s;
+      if (!(t.s >= 300 && v >= 0.6 && v <= 2.2)) continue;
+      m += t.m; s += t.s;
+      if (++n === PACE_WALKS) break;
+    }
+    return n >= PACE_LEAST ? m / s : PACE_MPS;
+  }
+
+  // Walk length setting, in minutes at the walking speed. stepLength: the next 5-minute mark up (dir 1) or down (-1).
   const LENGTH_MIN = 20, LENGTH_MAX = 90;
-  const metresFor = (minutes) => minutes * 60 * PACE_MPS;
-  const minutesFor = (m) => Math.round(m / PACE_MPS / 60);
+  const metresFor = (minutes, pace = PACE_MPS) => minutes * 60 * pace;
+  const minutesFor = (m, pace = PACE_MPS) => Math.round(m / pace / 60);
   function stepLength(minutes, dir) {
     const next = dir > 0 ? (Math.floor(minutes / 5) + 1) * 5 : (Math.ceil(minutes / 5) - 1) * 5;
     return Math.min(LENGTH_MAX, Math.max(LENGTH_MIN, next));
@@ -600,7 +624,7 @@
     return {
       steps: c.steps, length: c.length, score: c.score, newM: c.newM, houses: c.houses,
       newStreets: c.newStreets, repeatM: c.repeatM, oldM: c.oldM, edgeSet: c.edgeSet,
-      minutes: Math.round(c.length / PACE_MPS / 60), turns: turns(g, c.steps),
+      turns: turns(g, c.steps),
     };
   }
 
@@ -1055,7 +1079,7 @@
 
   const api = { turnGlyph, routeMetresTo, compassHeading, easeHeading, uturns, cutDeadLegs, buildGraph, setHome, setStart, setGates, setBlocked, setAvoided, startNear, walksToIds, tour, tourPins, nodeNear, history, freshness, edgeValue, shortest, plan, replan, wayHome, wayTo, metresLeft, reversed, standing, onEdge, turns, stepPoints, chainSteps, chainFrom, cutStep, follow, scoreRoute,
     edgesNear, matchTrack, walkStats, simPoints, detour, coverage, jaccard, rng,
-    metresFor, minutesFor, stepLength, LENGTH_MIN, LENGTH_MAX, PACE_MPS, NEAR_HOME_M };
+    paceOf, metresFor, minutesFor, stepLength, LENGTH_MIN, LENGTH_MAX, PACE_MPS, NEAR_HOME_M };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Planner = api;
 })(this);

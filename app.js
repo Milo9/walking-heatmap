@@ -69,7 +69,14 @@ async function setGates(list) {
 }
 // ---------- planning ----------
 // The walk length: the usual one from the seed, until another is picked (kept as minutes, saved).
-const targetM = () => (S.meta.walkMin ? Planner.metresFor(S.meta.walkMin) : S.seed.target_m);
+const targetM = () => (S.meta.walkMin ? Planner.metresFor(S.meta.walkMin, pace()) : S.seed.target_m);
+// The speed of the latest walks, worked out again only when the walks changed (their list is replaced then).
+let paced = { walks: null };
+function pace() {
+  if (paced.walks !== S.walks) paced = { walks: S.walks, mps: Planner.paceOf(liveWalks()) };
+  return paced.mps;
+}
+const minutesFor = (m) => Planner.minutesFor(m, pace());
 function setLength(minutes) {          // null: back to the usual length
   const tour = !!(S.plan && S.plan.visited);
   if (minutes) S.meta.walkMin = minutes; else delete S.meta.walkMin;
@@ -82,7 +89,7 @@ function setLength(minutes) {          // null: back to the usual length
   map.fitPoints(planPoints());
 }
 function lengthRow() {
-  const min = Planner.minutesFor(targetM());
+  const min = minutesFor(targetM());
   return `<div id="lenRow" class="row tight len"${S.lenOpen ? "" : " hidden"}>
     <button id="lenLess" class="secondary" aria-label="Shorter"${min <= Planner.LENGTH_MIN ? " disabled" : ""}>−</button>
     <span>about <b>${min} min</b><br>${km(targetM())}</span>
@@ -90,7 +97,7 @@ function lengthRow() {
     <button id="lenUsual" class="secondary"${S.meta.walkMin ? "" : " disabled"}>${S.meta.walkMin ? "" : "✓ "}Usual</button></div>`;
 }
 function lengthControls() {
-  const min = Planner.minutesFor(targetM());
+  const min = minutesFor(targetM());
   $("lenBtn").onclick = () => { S.lenOpen = !S.lenOpen; $("lenRow").hidden = !S.lenOpen; };
   $("lenLess").onclick = () => setLength(Planner.stepLength(min, -1));
   $("lenMore").onclick = () => setLength(Planner.stepLength(min, 1));
@@ -223,7 +230,7 @@ function restorePlan() {
   const walks = Planner.walksToIds(S.g, liveWalks());
   const hist = Planner.history(walks);
   const s = Planner.scoreRoute(S.g, steps, (id) => Planner.freshness(hist, id, Date.now()));
-  S.plan = { steps, ...s, minutes: Math.round(s.length / Planner.PACE_MPS / 60), turns: Planner.turns(S.g, steps) };
+  S.plan = { steps, ...s, turns: Planner.turns(S.g, steps) };
   if (p.tour) {                      // a lights tour: which pins it passes follows today's pins
     S.tourCap = p.tour.cap;
     Object.assign(S.plan, Planner.tourPins(S.g, steps, pinNodes()));
@@ -295,7 +302,7 @@ function render() {
     const fromAway = away() ? `<p class="small">⚑ Starts at your corner. ${AWAY_LINK}</p>` : "";
     const isTour = p && p.visited;
     sheet.innerHTML = p ? `
-      <h2 class="fold" id="foldBtn">${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${p.minutes} min</h2>
+      <h2 class="fold" id="foldBtn">${isTour ? "★ Lights tour" : "Tonight"}: ${km(p.length)} · about ${minutesFor(p.length)} min</h2>
       <p class="small">${isTour ? `Passes ${p.visited.length} of ${nPins} pinned display${nPins === 1 ? "" : "s"}. ` : ""}${km(p.newM)} new${p.houses ? `, about ${p.houses} new house${p.houses === 1 ? "" : "s"}` : ""}, ${p.turns.length} turns. <button id="hideRoute" class="link">Hide route</button></p>
       ${fromAway}${isTour ? "" : `<p class="small">${spotLine(p)}</p>`}
       <div class="row tight"><button id="startWalk">▶ Start</button><button id="walked" class="secondary">✓ Walked it</button>
@@ -657,7 +664,7 @@ function towardsPin(acc) {               // at every fix: the way there once the
   trackProgress();
   if (again) return;
   const turn = before && p.steps[0].from !== Planner.standing(S.g, x, y, before).from;
-  toast(`${turn ? "↶ Turn around. " : ""}★ About ${Math.max(1, Math.round(p.leftM / Planner.PACE_MPS / 60))} min to ${pinTitle(pin)}`);
+  toast(`${turn ? "↶ Turn around. " : ""}★ About ${Math.max(1, minutesFor(p.leftM))} min to ${pinTitle(pin)}`);
 }
 // On a walk without a route: close to the shortest way home, past the most houses not passed before. Another tap starts again from here.
 function wayHome() {
@@ -675,7 +682,7 @@ function wayHome() {
   saveMeta();
   trackProgress();
   render();
-  const min = (m) => Math.max(1, Math.round(m / Planner.PACE_MPS / 60)), turn = before && p.steps[0].from !== Planner.standing(S.g, x, y, before).from;
+  const min = (m) => Math.max(1, minutesFor(m)), turn = before && p.steps[0].from !== Planner.standing(S.g, x, y, before).from;
   toast(`${turn ? "↶ Turn around. " : ""}⌂ About ${min(p.leftM)} min ${back("home", "back")}${p.unseen ? `, past ${p.unseen} new house${p.unseen === 1 ? "" : "s"}` : ""}`
     + (min(p.leftM) > min(p.shortestM) ? ` (shortest: ${min(p.shortestM)} min)` : ""));
 }
@@ -693,7 +700,7 @@ function replanWalk() {
     const far = (n) => Math.hypot(S.g.nodes[n][0] - x, S.g.nodes[n][1] - y); return far(b) < far(a) ? b : a; });
   w.tails = w.tails || [];               // parts planned on this walk: another tap gives a different one
   const p = Planner.replan(S.g, { steps: S.plan.steps, at: { step: w.progress, m: w.into }, on: w.on, begin, x, y, before, walked, now,
-    leftM: w.totalM - (now - w.started) / 1000 * Planner.PACE_MPS, stops: spotIds(), walks: Planner.walksToIds(S.g, liveWalks()),
+    leftM: w.totalM - (now - w.started) / 1000 * pace(), stops: spotIds(), walks: Planner.walksToIds(S.g, liveWalks()),
     seed: (Date.now() & 0xffff) + w.tails.length * 7919, avoid: w.tails });
   if (!p) return toast("✕ No way home found from here; the route stays");
   w.tails.push(p.tailSet);
@@ -709,7 +716,7 @@ function replanWalk() {
   }
   trackProgress();
   render();
-  toast(`${p.turnBack ? "↶ Turn around. " : ""}${p.direct ? back("Shortest way home", "Shortest way back") : "New route"}: about ${Math.max(1, Planner.minutesFor(p.leftM))} min to ${back("home", "your start")}`
+  toast(`${p.turnBack ? "↶ Turn around. " : ""}${p.direct ? back("Shortest way home", "Shortest way back") : "New route"}: about ${Math.max(1, minutesFor(p.leftM))} min to ${back("home", "your start")}`
     + (p.lostStops ? ". No time left for your ◆ spot" : ""));
 }
 

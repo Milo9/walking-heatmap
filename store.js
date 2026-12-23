@@ -27,7 +27,7 @@
   const get = (k) => tx("readonly", (s) => s.get(k));
   const put = (k, v) => tx("readwrite", (s) => s.put(v, k));
 
-  // Walk: { id, date (ISO), edges: [stable keys], source: "seed"|"plan"|"walk", savedAt, track?: [[t, lat, lon, acc]], deleted? }
+  // Walk: { id, date (ISO), edges: [stable keys], source: "seed"|"plan"|"walk", savedAt, track?: [[t, lat, lon, acc]], m?, s? (metres and seconds, from the map file), deleted? }
   // Merge two walk lists by id; the copy saved later wins (so a deletion travels too).
   function mergeWalks(a, b) {
     const by = new Map();
@@ -61,7 +61,7 @@
   function seedWalks(seed) {
     return seed.walks.map((w, i) => ({
       id: `seed-${i}-${w.d}`, date: `${w.d}T19:00:00`, edges: w.e.map((id) => seed.keys[id]), source: "seed",
-      savedAt: "",
+      savedAt: "", ...(w.m > 0 && w.s > 0 ? { m: w.m, s: w.s } : {}),
     }));
   }
 
